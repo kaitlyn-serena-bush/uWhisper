@@ -63,7 +63,7 @@ def test_stretched_word_found_even_when_whisper_cut_it_short():
     hello = cues[14]
     assert hello["dur"] > 1.8, hello            # end pushed forward along the voice
     assert cl.is_stretched(cues, 14)
-    assert re.search(r"hello\[stretched x\d+(, stressed)?\]\.", cl.tag_words(cues))
+    assert re.search(r"hello{3,}\.", cl.tag_words(cues))   # written in, not tagged
     assert re.search(r"hello{3,}\.", cl.rules_polish(cues))
 
 
@@ -72,7 +72,7 @@ def test_long_word_before_a_filler_is_hesitation_not_emphasis():
                                     (" uh,", 0.3, 0.1, 120)] + NORMAL)
     cues = cl.word_cues(audio, words)
     assert not cl.is_stretched(cues, 14)
-    assert "[stretched" not in cl.tag_words(cues)
+    assert "improve the" in cl.tag_words(cues)
 
 
 @pytest.mark.parametrize("word,held", [(" the", False), (" is", False), (" so", True), (" no,", True)])
@@ -86,9 +86,20 @@ def test_loud_high_content_word_is_stressed_but_function_word_is_not():
     for word, expect in ((" really", True), (" the", False)):
         audio, words = _synth(NORMAL + [(word, 0.35, 0.4, 220)] + NORMAL)
         cues = cl.word_cues(audio, words)
-        assert cues[14]["stress"] > 1.0, cues[14]
+        assert cues[14]["stress"] > cl.STRESS_STRONG, cues[14]
         assert cl.is_stressed(cues[14], cl.STRESS_SMART) is expect
-        assert (f"{word.strip()}[stressed]" in cl.tag_words(cues)) is expect
+        # a clearly shouted word is written in before the model sees it
+        assert (f"**{word.strip()}**" in cl.tag_words(cues, "markdown")) is expect
+        assert (word.strip().upper() in cl.tag_words(cues, "caps")) is expect
+        assert "*" not in cl.tag_words(cues, "off") and "[" not in cl.tag_words(cues, "off")
+
+
+def test_mild_stress_is_only_a_hint_for_the_model():
+    cues = _cues("It's actually really bad.", {2: dict(stress=cl.STRESS_SMART + 0.2)})
+    assert cl.tag_words(cues) == "It's actually really[stressed] bad."
+    cues = _cues("It's actually really bad.", {2: dict(stress=cl.STRESS_STRONG + 0.2)})
+    assert cl.tag_words(cues) == "It's actually **really** bad."
+    assert cl.tag_words(cues, "off") == "It's actually really bad."
 
 
 def test_cues_on_empty_or_tiny_audio_do_not_crash():
@@ -206,7 +217,9 @@ class FakeResponse:
 
 
 def _fake_ollama(monkeypatch, answer=None, models=("gemma4:latest",), fail=None, calls=None):
+    """`answer` is the chat reply, or a list of replies given in turn."""
     calls = [] if calls is None else calls
+    answers = list(answer) if isinstance(answer, list) else [answer]
 
     def urlopen(req, timeout=None):
         url = req if isinstance(req, str) else req.full_url
@@ -218,7 +231,8 @@ def _fake_ollama(monkeypatch, answer=None, models=("gemma4:latest",), fail=None,
         calls.append((url, body))
         if url.endswith("/api/generate"):
             return FakeResponse({"done": True})
-        return FakeResponse({"message": {"role": "assistant", "content": answer}})
+        reply = answers.pop(0) if len(answers) > 1 else answers[0]
+        return FakeResponse({"message": {"role": "assistant", "content": reply}})
 
     monkeypatch.setattr(cl.urllib.request, "urlopen", urlopen)
     return calls
@@ -246,7 +260,7 @@ def test_llm_polish_sends_tags_and_rules_and_returns_the_answer(monkeypatch):
     assert url.endswith("/api/chat") and body["model"] == "gemma4:latest"
     assert body["think"] is False and body["options"]["temperature"] <= 0.2
     system = body["messages"][0]["content"]
-    assert '("uh")' in system and "*italics*" in system
+    assert '("uh")' in system and "*italics*" in system and "exactly as written" in system
     assert body["messages"][1]["content"] == "It's actually really[stressed] bad."
 
 
@@ -269,6 +283,48 @@ def test_check_answer_rejects_empty_summary_or_essay(answer):
     tagged = " ".join(f"word{i}" for i in range(40))
     with pytest.raises(ValueError):
         cl.check_answer(tagged, answer)
+
+
+def test_check_answer_rejects_a_dropped_sentence_but_allows_tics_and_stutters():
+    said = ("Alright, we're trying this again. What is uuuup? **Heyyy**! So, um, based on all of this, "
+            "really? Hmm, interesting. Very interesting. Okay. Uh, I'm curious to see how this turns out.")
+    with pytest.raises(ValueError, match="lost"):
+        cl.check_answer(said, "Alright, we're trying this again. **Heyyy**! So, based on all of this, "
+                              "really? Hmm, interesting. Very interesting. Okay. I'm curious to see how this turns out.")
+    kept = cl.check_answer(said, "Alright, we're trying this again. What is uuuup? **Heyyy**! So, based on all of "
+                                 "this, *really*? Hmm, interesting. *Very* interesting. Okay. I'm curious to see how this turns out.")
+    assert "*really*" in kept
+    said = "It, it, like, doesn't capture, um, the emotion of what I'm, you know, saying, like, at all."
+    assert cl.check_answer(said, "It doesn't capture the emotion of what I'm saying at all.")
+
+
+SAID = ("Alright, we're trying this again. What is uuuup? **Heyyy**! So, um, based on all of this, "
+        "really? Hmm, interesting. Very interesting. Okay. Uh, I'm curious to see how this turns out.")
+DROPPED = ("Alright, we're trying this again. **Heyyy**! So, based on all of this, *really*? "
+           "Hmm, interesting. *Very* interesting. Okay. I'm curious to see how this turns out.")
+FULL = ("Alright, we're trying this again. What is uuuup? **Heyyy**! So, based on all of this, *really*? "
+        "Hmm, interesting. *Very* interesting. Okay. I'm curious to see how this turns out.")
+
+
+def test_missing_sentences():
+    assert cl.missing_sentences(SAID, DROPPED) == ["What is uuuup?"]
+    assert cl.missing_sentences(SAID, FULL) == []
+    assert cl.missing_sentences("Um, okay. So, like, yeah.", "Okay.") == []  # only tics went
+
+
+def test_llm_polish_asks_once_for_a_dropped_sentence(monkeypatch):
+    calls = _fake_ollama(monkeypatch, answer=[DROPPED, FULL])
+    assert cl.llm_polish(SAID, "markdown", "gemma4:latest") == FULL
+    assert len(calls) == 2
+    retry = calls[1][1]["messages"]
+    assert retry[-2] == {"role": "assistant", "content": DROPPED}
+    assert retry[-1]["role"] == "user" and "What is uuuup?" in retry[-1]["content"]
+
+
+def test_llm_polish_gives_up_when_the_sentence_stays_lost(monkeypatch):
+    _fake_ollama(monkeypatch, answer=[DROPPED, DROPPED])
+    with pytest.raises(ValueError, match="lost"):
+        cl.llm_polish(SAID, "markdown", "gemma4:latest")
 
 
 def test_polish_off_returns_raw():
@@ -308,6 +364,7 @@ def test_warm_asks_ollama_to_keep_the_model_loaded(monkeypatch):
     calls = _fake_ollama(monkeypatch)
     cl.warm("gemma4:latest")
     assert calls[0][0].endswith("/api/generate") and calls[0][1]["keep_alive"]
+    assert calls[0][1]["options"] == cl.LLM_OPTIONS  # a different context size would reload the model
 
 
 def test_defaults_shape():

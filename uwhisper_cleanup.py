@@ -53,7 +53,8 @@ NO_COMMA_AFTER = {"the", "a", "an", "to", "of", "in", "on", "at", "for", "with",
 # A filler right after one of these is being mentioned, not said: "capture the uh".
 QUOTERS = {"the", "a", "an", "that", "this", "those", "these", "say", "said", "says"}
 STRESS_LIGHT = 2.5      # z-score mix above which "light" marks a word (very conservative)
-STRESS_SMART = 1.0      # candidates handed to the language model
+STRESS_STRONG = 1.8     # clearly shouted: written as **bold** / CAPITALS before the model sees it
+STRESS_SMART = 1.0      # milder candidates: tagged as hints for the language model
 STRETCH_RATIO = 3.0     # voiced length per letter vs. neighbours
 STRETCH_MIN_S = 0.9     # and at least this long in absolute terms
 FILLER_HOLD_S = 1.0     # an "uhhhh" held this long was meant (fillers are long per letter anyway)
@@ -165,14 +166,14 @@ def is_stressed(c, threshold):
     return c["stress"] >= threshold and c["n"] >= 3 and c["core"] not in FUNCTION_WORDS
 
 
-def tag_words(cues, threshold=STRESS_SMART):
-    """Transcript with inline acoustic tags: 'hello[stretched x4]', 'really[stressed]'.
-    A filler the speaker meant is written the way a person would type it, so the model
-    keeps it: quoted when it is being mentioned ('capture the "uh"'), stretched when it
-    was held ('uhhhh')."""
+def tag_words(cues, emphasis="markdown", threshold=STRESS_SMART):
+    """The transcript as the language model gets it. What the audio shows for certain is
+    already written the way a person types it, because the model keeps text it sees but
+    often ignores instructions about tags: a held word is stretched ('hellooo'), a shouted
+    one is **bold** (or CAPITALS), a filler the speaker meant is quoted ('capture the
+    "uh"') or stretched ('uhhhh'). Milder stress is only a hint: 'really[stressed]'."""
     out = []
     for i, c in enumerate(cues):
-        tags = []
         text = c["text"]
         if c["core"] in FILLERS:
             if deliberate_filler(cues, i):
@@ -181,13 +182,14 @@ def tag_words(cues, threshold=STRESS_SMART):
                 else:
                     lead, body, tail = _parts(text)
                     text = f'{lead}"{body}"{tail}'
-        elif is_stretched(cues, i):
-            tags.append(f"stretched x{max(2, round(c['stretch']))}")
-        if is_stressed(c, threshold):
-            tags.append("stressed")
-        if tags:
-            lead, body, tail = _parts(text)
-            text = f"{lead}{body}[{', '.join(tags)}]{tail}"
+        else:
+            if is_stretched(cues, i):
+                text = stretch_word(text, c["stretch"])
+            if emphasis != "off" and is_stressed(c, STRESS_STRONG):
+                text = emphasize(text, emphasis, strong=True)       # shouted (and maybe held)
+            elif emphasis != "off" and is_stressed(c, threshold) and not is_stretched(cues, i):
+                lead, body, tail = _parts(text)
+                text = f"{lead}{body}[stressed]{tail}"
         out.append(text)
     return "".join(out).strip()
 
@@ -203,6 +205,8 @@ def stretch_word(word, ratio):
         body = body + body[-1] * extra          # "uhhhh", "ummm", "hmmmm"
     elif vowels:
         v = vowels[-1]
+        if v.end() < len(body):
+            extra = min(extra, 3)               # "uuup", not "uuuuuup": still reads as the word
         body = body[:v.end()] + v.group()[-1] * extra + body[v.end():]
     elif body:
         body = body + body[-1] * extra
@@ -266,20 +270,19 @@ def rules_polish(cues, emphasis="markdown"):
 
 # --------------------------------------------------------------------------- Ollama ("smart")
 
-SYSTEM_PROMPT = """You are the clean-up layer of a dictation app. You receive a verbatim transcript of what someone said. Some words carry tags in square brackets, attached to the word: word[stressed] means the speaker leaned on that word; word[stretched x4] means they dragged it out about 4 times longer than normal.
+SYSTEM_PROMPT = """You are the clean-up layer of a dictation app. You receive a verbatim transcript of what someone said. Some of how they said it is already written in: a stretched spelling (hellooo, uuup) is a word they dragged out, **bold** or CAPITALS is a word they shouted, and a word tagged word[stressed] is one they leaned on a little.
 Write the text the speaker would have typed themselves:
-- Fix punctuation, capitalization and sentence breaks. Keep their words, their order, their voice and their meaning. Never summarize, paraphrase, reorder or add anything.
+- Fix punctuation, capitalization and sentence breaks. Keep their words, their order, their voice and their meaning. Never summarize, paraphrase, reorder or add anything. Every sentence of the input appears in the output.
+- Keep every stretched spelling, every **bold**, CAPITALS or *italics*, and every spelled-out word (H-E-L-L-O) exactly as written.
 - Remove hesitation fillers (um, uh, er) and stutters or false starts. But a filler written in quotes ("uh") or dragged out (uhhhh) is one the speaker is quoting or exaggerating on purpose: keep it exactly as written, in its place. Keep interjections that carry a reaction (hmm, ugh, wow, oh).
 - Remove "like" and "you know" only when they are pure verbal tics; keep them when they carry meaning or are clearly used for effect (e.g. "like, like, like").
-- Tags are hints, not orders. Mark a word as emphasized only when it is the kind of word people stress on purpose (an intensifier like really/actually/so, a contrast, a key word), not a function word that merely came out loud. Leave most words plain.
 {emphasis_rule}
-- Write a [stretched] word with its vowel repeated to show the drawn-out sound (hello -> helloooo; more letters for a bigger number). Spelled-out letters (H-E-L-L-O) stay as spelled.
-- Remove every tag. Output only the final text: no quotes around it, no notes, no headings."""
+- Remove every [stressed] tag. Output only the final text: no quotes around it, no notes, no headings."""
 
 EMPHASIS_RULES = {
-    "markdown": "- Show emphasis the way people do in chat: *italics* for a stressed word, **bold** only for a shouted or very strongly stressed one.",
-    "caps": "- Show emphasis the way people do in chat: write a stressed word in CAPITALS. Use it sparingly.",
-    "off": "- Do not mark emphasis in any way (no italics, bold or capitals); just keep the words.",
+    "markdown": "- Mark emphasis the way people do in chat: *italics* for the word a sentence leans on. Examples of what to italicize: \"It's actually *really* bad\", \"Hmm, interesting. *Very* interesting.\", \"...based on all of this, *really*?\", \"I *told* you\". A [stressed] tag means the audio was louder there: italicize it if it is that kind of word, ignore it if it is a function word. Most words stay plain.",
+    "caps": "- Mark emphasis the way people do in chat: CAPITALS for the word a sentence leans on. Examples: \"It's actually REALLY bad\", \"Hmm, interesting. VERY interesting.\", \"...based on all of this, REALLY?\". A [stressed] tag means the audio was louder there: capitalize it if it is that kind of word, ignore it if it is a function word. Most words stay plain. Never use asterisks.",
+    "off": "- Do not add emphasis of your own (no italics, bold or capitals); just keep the words and any emphasis that is already written in.",
 }
 
 
@@ -306,9 +309,13 @@ def pick_model(wanted, models):
     return None
 
 
+LLM_OPTIONS = {"temperature": 0.0, "seed": 7, "num_ctx": 8192}  # same text in, same text out
+
+
 def warm(model, url=DEFAULTS["ollama_url"], timeout=180):
-    """Load the model into memory now (and keep it there) so the first dictation isn't slow."""
-    body = json.dumps({"model": model, "keep_alive": "30m"}).encode()
+    """Load the model into memory now (and keep it there) so the first dictation isn't slow.
+    Same options as the real call: Ollama reloads the model when the context size changes."""
+    body = json.dumps({"model": model, "keep_alive": "30m", "options": LLM_OPTIONS}).encode()
     req = urllib.request.Request(url.rstrip("/") + "/api/generate", data=body,
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -316,16 +323,48 @@ def warm(model, url=DEFAULTS["ollama_url"], timeout=180):
 
 
 def llm_polish(tagged, emphasis="markdown", model="gemma4", url=DEFAULTS["ollama_url"], timeout=90):
-    """Ask the local model for the cleaned text. Raises on any failure or a bad answer."""
+    """Ask the local model for the cleaned text. Raises on any failure or a bad answer.
+    A small model now and then drops a whole sentence; when that happens it is asked once
+    to put it back, which it does reliably."""
     system = SYSTEM_PROMPT.replace("{emphasis_rule}", EMPHASIS_RULES.get(emphasis, EMPHASIS_RULES["off"]))
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": tagged}]
+    answer = _chat(messages, model, url, timeout)
+    try:
+        return check_answer(tagged, answer)
+    except ValueError:
+        lost = missing_sentences(tagged, answer)
+        if not lost:
+            raise
+        messages += [{"role": "assistant", "content": answer},
+                     {"role": "user", "content": "Your answer left out: " + " ".join(lost)
+                      + " Reply with the complete text again, with that back in its place "
+                        "and everything else unchanged."}]
+        return check_answer(tagged, _chat(messages, model, url, timeout))
+
+
+def _chat(messages, model, url, timeout):
     body = {"model": model, "stream": False, "think": False, "keep_alive": "30m",
-            "options": {"temperature": 0.0, "seed": 7, "num_ctx": 8192},  # same text in, same text out
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": tagged}]}
+            "options": LLM_OPTIONS, "messages": messages}
     req = urllib.request.Request(url.rstrip("/") + "/api/chat", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        answer = json.load(r)["message"]["content"]
-    return check_answer(tagged, answer)
+        return json.load(r)["message"]["content"]
+
+
+def missing_sentences(tagged, answer):
+    """Sentences of the input whose words are nowhere in the answer (tics aside)."""
+    plain = re.sub(r"\[(stressed|stretched[^\]]*|deliberate)\]", "", tagged)
+    got = _content_words(answer)
+    have = {tuple(got[i:i + k]) for k in (1, 2, 3) for i in range(len(got) - k + 1)}
+    lost = []
+    for sentence in re.split(r"(?<=[.!?…])\s+", plain.strip()):
+        words = _content_words(sentence)
+        if not words:
+            continue
+        probes = [tuple(words[i:i + 3]) for i in range(len(words) - 2)] or [tuple(words)]
+        if not any(p in have for p in probes):
+            lost.append(sentence.strip())
+    return lost
 
 
 def check_answer(tagged, answer):
@@ -340,11 +379,28 @@ def check_answer(tagged, answer):
     n_in, n_out = len(_words(plain)), len(_words(out))
     if n_in >= 8 and not 0.55 * n_in <= n_out <= 1.25 * n_in:
         raise ValueError(f"answer has {n_out} words for {n_in} spoken")
+    # Nothing but tics may go missing: every run of three content words that was said
+    # must still be there, in that order (a model sometimes drops a whole sentence).
+    said, got = _content_words(plain), _content_words(out)
+    runs = [tuple(said[i:i + 3]) for i in range(len(said) - 2)]
+    if runs:
+        have = {tuple(got[i:i + 3]) for i in range(len(got) - 2)}
+        missing = sum(r not in have for r in runs)
+        if missing >= 3 and missing > 0.08 * len(runs):
+            raise ValueError(f"answer lost {missing} of {len(runs)} word runs")
     return out
 
 
 def _words(text):
     return re.findall(r"[a-z0-9']+", text.lower())
+
+
+TICS = FILLERS | {"like", "you", "know", "i", "mean", "so", "yeah", "okay", "well", "right"}
+
+
+def _content_words(text):
+    words = [w for w in _words(text) if w not in TICS]
+    return [w for i, w in enumerate(words) if i == 0 or w != words[i - 1]]  # "it, it" -> "it"
 
 
 # --------------------------------------------------------------------------- entry point
@@ -367,7 +423,7 @@ def polish(audio, words, settings, log=lambda m: None):
         if model:
             t = time.time()
             try:
-                text = llm_polish(tag_words(cues), emphasis, model, url)
+                text = llm_polish(tag_words(cues, emphasis), emphasis, model, url)
                 log(f"smart clean-up by {model} in {time.time() - t:.1f}s")
                 return text, "smart"
             except Exception as e:
