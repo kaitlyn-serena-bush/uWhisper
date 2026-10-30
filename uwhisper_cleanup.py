@@ -275,7 +275,7 @@ Write the text the speaker would have typed themselves:
 - Fix punctuation, capitalization and sentence breaks. Keep their words, their order, their voice and their meaning. Never summarize, paraphrase, reorder or add anything. Every sentence of the input appears in the output.
 - Keep every stretched spelling, every **bold**, CAPITALS or *italics*, and every spelled-out word (H-E-L-L-O) exactly as written.
 - Remove hesitation fillers (um, uh, er) and stutters or false starts. But a filler written in quotes ("uh") or dragged out (uhhhh) is one the speaker is quoting or exaggerating on purpose: keep it exactly as written, in its place. Keep interjections that carry a reaction (hmm, ugh, wow, oh).
-- Remove "like" and "you know" only when they are pure verbal tics; keep them when they carry meaning or are clearly used for effect (e.g. "like, like, like").
+- Remove "like" and "you know" only when they are pure verbal tics; keep them when they carry meaning or are clearly used for effect (e.g. "like, like, like"). A word the speaker says several times on purpose ("Test, test, test.", "no, no, no") stays repeated exactly that many times; only a stumble ("it, it doesn't") is collapsed.
 {emphasis_rule}
 - Remove every [stressed] tag. Output only the final text: no quotes around it, no notes, no headings."""
 
