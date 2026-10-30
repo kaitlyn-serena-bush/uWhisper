@@ -55,6 +55,8 @@ QUOTERS = {"the", "a", "an", "that", "this", "those", "these", "say", "said", "s
 STRESS_LIGHT = 2.5      # z-score mix above which "light" marks a word (very conservative)
 STRESS_STRONG = 1.8     # clearly shouted: written as **bold** / CAPITALS before the model sees it
 STRESS_SMART = 1.0      # milder candidates: tagged as hints for the language model
+LOUD_STRONG = 2.0       # peak loudness vs. the words around it (x2 = +6 dB): a raised voice
+LOUD_HINT = 1.5         # noticeably louder (+3.5 dB): a hint for the model
 STRETCH_RATIO = 3.0     # voiced length per letter vs. neighbours
 STRETCH_MIN_S = 0.9     # and at least this long in absolute terms
 FILLER_HOLD_S = 1.0     # an "uhhhh" held this long was meant (fillers are long per letter anyway)
@@ -109,7 +111,8 @@ def word_cues(audio, words):
     audio = np.asarray(audio, dtype=np.float32)
     n = max(0, (len(audio) - WIN) // HOP + 1)
     blank = [dict(text=t, core=_core(t), start=s, end=e, dur=max(0.0, e - s), wdur=max(0.0, e - s),
-                  n=max(1, len(_core(t))), rms=0.0, f0=0.0, stress=0.0, stretch=1.0) for t, s, e in words]
+                  n=max(1, len(_core(t))), rms=0.0, f0=0.0, stress=0.0, stretch=1.0, loud=1.0)
+             for t, s, e in words]
     if n < 10 or not words:
         return blank
     cs = np.concatenate([[0.0], np.cumsum(audio.astype(np.float64) ** 2)])
@@ -145,6 +148,11 @@ def word_cues(audio, words):
         # typical word nearby.
         near = [per_letter[m] for m in range(max(0, i - 12), min(len(cues), i + 13)) if per_letter[m] > 0]
         c["stretch"] = round(per_letter[i] / (float(np.median(near)) + 1e-9), 1) if near else 1.0
+        loud = [cues[m]["rms"] for m in range(max(0, i - 12), min(len(cues), i + 13)) if cues[m]["rms"] > 0]
+        # Loudness is a ratio too: how many times louder at the peak than the typical word
+        # nearby. (A z-score shrinks when the speaker varies a lot, which is exactly when
+        # volume matters.)
+        c["loud"] = round(c["rms"] / (float(np.median(loud)) + 1e-9) if loud else 1.0, 2)
     return cues
 
 
@@ -166,6 +174,18 @@ def is_stressed(c, threshold):
     return c["stress"] >= threshold and c["n"] >= 3 and c["core"] not in FUNCTION_WORDS
 
 
+def emphasis_level(c):
+    """'strong' for a raised voice, 'hint' for a word that merely stands out, else None."""
+    if c["n"] < 3 or c["core"] in FUNCTION_WORDS:
+        return None
+    loud = c.get("loud", 1.0)
+    if loud >= LOUD_STRONG or c["stress"] >= STRESS_STRONG:
+        return "strong"
+    if loud >= LOUD_HINT or c["stress"] >= STRESS_SMART:
+        return "hint"
+    return None
+
+
 def tag_words(cues, emphasis="markdown", threshold=STRESS_SMART):
     """The transcript as the language model gets it. What the audio shows for certain is
     already written the way a person types it, because the model keeps text it sees but
@@ -183,11 +203,12 @@ def tag_words(cues, emphasis="markdown", threshold=STRESS_SMART):
                     lead, body, tail = _parts(text)
                     text = f'{lead}"{body}"{tail}'
         else:
+            level = emphasis_level(c) if emphasis != "off" else None
             if is_stretched(cues, i):
                 text = stretch_word(text, c["stretch"])
-            if emphasis != "off" and is_stressed(c, STRESS_STRONG):
-                text = emphasize(text, emphasis, strong=True)       # shouted (and maybe held)
-            elif emphasis != "off" and is_stressed(c, threshold) and not is_stretched(cues, i):
+            if level == "strong":
+                text = emphasize(text, emphasis, strong=True)       # raised voice (maybe held too)
+            elif level == "hint" and not is_stretched(cues, i):
                 lead, body, tail = _parts(text)
                 text = f"{lead}{body}[stressed]{tail}"
         out.append(text)
@@ -258,6 +279,9 @@ def rules_polish(cues, emphasis="markdown"):
         text = c["text"]
         if is_stretched(cues, i):
             text = stretch_word(text, c["stretch"])
+        if emphasis != "off" and (c.get("loud", 1.0) >= LOUD_STRONG and c["n"] >= 3
+                                  and c["core"] not in FUNCTION_WORDS):
+            text = emphasize(text, emphasis, strong=True)           # a raised voice
         elif emphasis != "off" and is_stressed(c, STRESS_LIGHT):
             text = emphasize(text, emphasis, strong=c["stress"] >= STRESS_LIGHT + 1.0)
         keep.append(text)
@@ -273,6 +297,7 @@ def rules_polish(cues, emphasis="markdown"):
 SYSTEM_PROMPT = """You are the clean-up layer of a dictation app. You receive a verbatim transcript of what someone said. Some of how they said it is already written in: a stretched spelling (hellooo, uuup) is a word they dragged out, **bold** or CAPITALS is a word they shouted, and a word tagged word[stressed] is one they leaned on a little.
 Write the text the speaker would have typed themselves:
 - Fix punctuation, capitalization and sentence breaks. Keep their words, their order, their voice and their meaning. Never summarize, paraphrase, reorder or add anything. Every sentence of the input appears in the output.
+- Reported speech gets quotation marks: she said, "What are you even doing here?" I responded, "I don't even know."
 - Keep every stretched spelling, every **bold**, CAPITALS or *italics*, and every spelled-out word (H-E-L-L-O) exactly as written.
 - Remove hesitation fillers (um, uh, er) and stutters or false starts. But a filler written in quotes ("uh") or dragged out (uhhhh) is one the speaker is quoting or exaggerating on purpose: keep it exactly as written, in its place. Keep interjections that carry a reaction (hmm, ugh, wow, oh).
 - Remove "like" and "you know" only when they are pure verbal tics; keep them when they carry meaning or are clearly used for effect (e.g. "like, like, like"). A word the speaker says several times on purpose ("Test, test, test.", "no, no, no") stays repeated exactly that many times; only a stumble ("it, it doesn't") is collapsed.
@@ -392,14 +417,14 @@ def check_answer(tagged, answer):
 
 
 def _words(text):
-    return re.findall(r"[a-z0-9']+", text.lower())
+    return re.findall(r"[a-z0-9]+(?:'[a-z0-9]+)*", text.lower())   # don't, but 'tis -> tis
 
 
 TICS = FILLERS | {"like", "you", "know", "i", "mean", "so", "yeah", "okay", "well", "right"}
 
 
 def _content_words(text):
-    words = [w for w in _words(text) if w not in TICS]
+    words = [re.sub(r"(.)\1+", r"\1", w) for w in _words(text) if w not in TICS]  # "loreee" ~ "loree"
     return [w for i, w in enumerate(words) if i == 0 or w != words[i - 1]]  # "it, it" -> "it"
 
 

@@ -41,7 +41,7 @@ def _cues(text, overrides=None):
     for i, tok in enumerate(re.findall(r"\s*\S+", text)):
         core = cl._core(tok)
         out.append(dict(text=tok, core=core, start=i * 0.5, end=i * 0.5 + 0.3, dur=0.3, wdur=0.3,
-                        n=max(1, len(core)), rms=0.0, f0=0.0, stress=0.0, stretch=1.0))
+                        n=max(1, len(core)), rms=0.0, f0=0.0, stress=0.0, stretch=1.0, loud=1.0))
     for idx, fields in (overrides or {}).items():
         out[idx].update(fields)
     return out
@@ -92,6 +92,35 @@ def test_loud_high_content_word_is_stressed_but_function_word_is_not():
         assert (f"**{word.strip()}**" in cl.tag_words(cues, "markdown")) is expect
         assert (word.strip().upper() in cl.tag_words(cues, "caps")) is expect
         assert "*" not in cl.tag_words(cues, "off") and "[" not in cl.tag_words(cues, "off")
+
+
+def test_raised_voice_is_bold_and_a_bit_louder_is_a_hint():
+    # Same pitch, no stretch: loudness alone decides. x2 = raised voice, x1.6 = stands out.
+    audio, words = _synth(NORMAL + [(" shouting", 0.35, 0.2, 120), (" here,", 0.3, 0.1, 120),
+                                    (" really", 0.35, 0.16, 120)] + NORMAL)
+    cues = cl.word_cues(audio, words)
+    assert cues[14]["loud"] > 1.9 and 1.5 <= cues[16]["loud"] < 2.0, (cues[14]["loud"], cues[16]["loud"])
+    tagged = cl.tag_words(cues, "markdown")
+    assert "**shouting**" in tagged and "really[stressed]" in tagged and "here," in tagged
+    assert "**shouting**" in cl.rules_polish(cues, "markdown")       # Light marks a raised voice too
+    assert "really" in cl.rules_polish(cues) and "*really*" not in cl.rules_polish(cues)
+    assert "SHOUTING" in cl.tag_words(cues, "caps")
+
+
+def test_guard_ignores_a_shortened_stretched_spelling():
+    said = "Are many curious quaint in a forgotten loreee? While I ponder, nearly napping, there came a rapping."
+    assert cl.check_answer(said, "Are many curious quaint in a forgotten loree? While I ponder, nearly napping, there came a rapping.")
+
+
+def test_guard_ignores_an_added_apostrophe():
+    said = "Tis some visitor at my chamber door, only this and nothing more, said the raven."
+    assert cl.check_answer(said, "'Tis some visitor at my chamber door, only this and nothing more, said the raven.")
+
+
+def test_prompt_asks_for_quotation_marks(monkeypatch):
+    calls = _fake_ollama(monkeypatch, answer="ok")
+    cl.llm_polish("she said hi.", "markdown", "gemma4:latest")
+    assert "quotation marks" in calls[0][1]["messages"][0]["content"]
 
 
 def test_mild_stress_is_only_a_hint_for_the_model():
