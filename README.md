@@ -33,6 +33,13 @@ shortcut, pick a microphone, or tune the speech model.
   text in `text`. They stay on this PC (never in OneDrive). Audio is deleted after
   **30 days** by default; change that under *Keep audio for* in the tray window.
   Transcripts are kept forever.
+- **Clean-up** (tray window → gear → *Clean-up*) turns what you said into what you would
+  have typed. *Light* drops stray "um"s and "uh"s and stretches words you held ("hellooo").
+  *Smart* hands the transcript, plus what the audio says about which words you stressed or
+  dragged out, to a local AI model through [Ollama](https://ollama.com) (install it and run
+  `ollama pull gemma4`), which fixes punctuation and marks emphasis as *italics* / **bold**,
+  CAPITALS, or not at all (*Emphasis*). Still nothing leaves your PC; without Ollama, Smart
+  behaves like Light. The raw transcript is kept next to the cleaned one (`.raw.txt`).
 - **Uninstall** from *Settings → Apps → Installed apps*. You'll be asked whether to also
   delete the speech model and your recordings.
 

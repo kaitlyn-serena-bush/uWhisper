@@ -64,6 +64,13 @@ SETTINGS = [
     ("language", "Language", None, "segment",
      [("en", "English"), (None, "Auto-detect")]),
     ("vad", "Skip silence", "Skips pauses for extra speed, but may drop very quiet words.", "switch", None),
+    ("polish_heading", "Clean-up", None, "heading", None),
+    ("polish", "Clean-up",
+     "Turns what you said into what you would have typed: punctuation, filler words, emphasis. "
+     "The raw transcript is still saved in the text folder.",
+     "dropdown", [("off", "Off"), ("light", "Light"), ("smart", "Smart (local AI)")]),
+    ("emphasis", "Emphasis", "How a word you stressed or dragged out is shown.", "dropdown",
+     [("markdown", "Italics / bold"), ("caps", "CAPITALS"), ("off", "Off")]),
 ]
 
 # Hover blurbs for dropdown choices.
@@ -75,6 +82,17 @@ OPTION_INFO = {
         "medium.en": "Balanced English model for weaker GPUs.",
         "small.en": "Light and quick. Good for CPU-only computers.",
         "base.en": "Smallest and fastest. Lower accuracy, fine for quick notes.",
+    },
+    "polish": {
+        "off": "Pastes exactly what Whisper heard, fillers and all.",
+        "light": "Simple rules: drops um and uh unless you meant them, stretches held words (hellooo).",
+        "smart": "A local AI model (Ollama) rewrites it the way you'd type it. Needs Ollama; "
+                 "otherwise Light is used.",
+    },
+    "emphasis": {
+        "markdown": "*italics* and **bold**, as in chat apps and Markdown.",
+        "caps": "STRESSED words in capitals, which works anywhere.",
+        "off": "No emphasis marks. Held words are still stretched out.",
     },
     "compute_type": {
         "auto": "Picks the best option for your hardware.",
@@ -913,6 +931,18 @@ class Panel:
 
         for key, label, info, kind, opts in SETTINGS:
             if key == "cpu_threads" and not self._show_cpu_threads():
+                continue
+            if kind == "heading":
+                y += 4 * S
+                cv.create_line(P, y, W - P, y, fill=LINE)
+                y += 10 * S
+                cv.create_text(P, y + 8 * S, text=label, font=("Segoe UI Semibold", 11), fill=TEXT, anchor="w")
+                sub = getattr(app, "polish_status", "")  # e.g. "Smart uses gemma4 via Ollama"
+                if sub:
+                    cv.create_text(P, y + 25 * S, text=sub, font=f_small, fill=SUB, anchor="w")
+                    y += 40 * S
+                else:
+                    y += 24 * S
                 continue
             cur = app.cfg.whisper.get(key)
 

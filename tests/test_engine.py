@@ -174,6 +174,36 @@ def test_style_prompt_can_be_switched_off(tmp_path, empty):
     assert e.pipeline.calls[0]["initial_prompt"] is None
 
 
+class _Word:
+    def __init__(self, word, start, end):
+        self.word, self.start, self.end = word, start, end
+
+
+class _Seg:
+    def __init__(self, text, words=None):
+        self.text, self.words = text, words
+
+
+def test_transcribe_with_words_returns_text_timings_and_audio(tmp_path):
+    e, path = _fake_engine(tmp_path)
+    e.pipeline.transcribe = lambda audio, **kw: (iter([
+        _Seg(" Hello there.", [_Word(" Hello", 0.0, 0.3), _Word(" there.", 0.35, 0.6)]),
+        _Seg(" Bye.", [_Word(" Bye.", 0.7, 0.9)])]), None) if kw.get("word_timestamps") else (iter([]), None)
+    text = e.transcribe(path)
+    assert text == ""  # no word timestamps asked for -> the fake gives nothing back
+    text, words, audio = e.transcribe(path, words=True)
+    assert text == "Hello there. Bye."
+    assert words == [(" Hello", 0.0, 0.3), (" there.", 0.35, 0.6), (" Bye.", 0.7, 0.9)]
+    assert "".join(w for w, _, _ in words).strip() == text
+    assert isinstance(audio, np.ndarray) and audio.dtype == np.float32 and len(audio) == 16000
+
+
+def test_transcribe_with_words_survives_the_one_pass_fallback(tmp_path):
+    e, path = _fake_engine(tmp_path, fail_batched=True)
+    e.model.transcribe = lambda audio, **kw: (iter([_Seg(" Hi.", [_Word(" Hi.", 0.0, 0.2)])]), None)
+    assert e.transcribe(path, words=True)[:2] == ("Hi.", [(" Hi.", 0.0, 0.2)])
+
+
 def test_style_prompt_missing_from_old_config_is_off(tmp_path):
     """A config.json saved by 1.1 has no style_prompt key; the engine must not crash."""
     e, path = _fake_engine(tmp_path)

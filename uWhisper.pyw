@@ -175,6 +175,7 @@ import sounddevice as sd  # noqa: E402
 import soundfile as sf  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
+import uwhisper_cleanup as polish  # noqa: E402
 import uwhisper_engine  # noqa: E402
 import uwhisper_gpu as gpu  # noqa: E402
 from uwhisper_hotkey import SystemHotkey  # noqa: E402
@@ -460,8 +461,9 @@ class Overlay:
         self.mode = "rec"
         self.show()
 
-    def transcribing(self):
+    def transcribing(self, label="Transcribing…"):
         self.mode = "busy"
+        self.busy_label = label
         self.busy_start = time.time()
         self.show()
 
@@ -533,7 +535,7 @@ class Overlay:
                 cx = (22 + i * 11) * S
                 col = T.EMBER if i == n else T.RAISED
                 cv.create_oval(cx - 3.5 * S, H / 2 - 3.5 * S, cx + 3.5 * S, H / 2 + 3.5 * S, fill=col, outline="")
-            cv.create_text(62 * S, H / 2, text="Transcribing…", fill=T.TEXT, font=font, anchor="w")
+            cv.create_text(62 * S, H / 2, text=self.busy_label, fill=T.TEXT, font=font, anchor="w")
         elif self.mode == "msg":
             text, color = self.msg
             cv.create_text(W / 2, H / 2, text=text, fill=color, font=font, width=W - 30 * S)
@@ -555,8 +557,9 @@ class App:
         self.state = "idle"
         self.mics = list_mics()
 
-        for k, v in uwhisper_engine.DEFAULTS.items():
+        for k, v in list(uwhisper_engine.DEFAULTS.items()) + list(polish.DEFAULTS.items()):
             self.cfg.whisper.setdefault(k, v)
+        self.polish_status = ""   # shown under "Clean-up" in the tray window
         self.engine = uwhisper_engine.Engine(self.cfg.whisper, log=log.warning)
         self.engine_ready = threading.Event()
         self.engine_error = None
@@ -575,6 +578,7 @@ class App:
         self._cleanup_lock = threading.Lock()
         self._cleanup_job = None
         self.root.after(3000, self._cleanup_tick)
+        self.refresh_polish_status()
         log.info("started; output -> %s", OUT_DIR)
 
     # -- daily audio clean-up
@@ -724,13 +728,41 @@ class App:
         log.info("setting %s = %r", key, value)
         if key in uwhisper_engine.RELOAD_KEYS:
             self.reload_engine()
+        if key == "polish":
+            self.refresh_polish_status()
 
     def reset_whisper(self):
         before = {k: self.cfg.whisper.get(k) for k in uwhisper_engine.RELOAD_KEYS}
         self.cfg.whisper.update(uwhisper_engine.DEFAULTS)
+        self.cfg.whisper.update(polish.DEFAULTS)
         self.cfg.save()
         if any(before[k] != self.cfg.whisper[k] for k in before):
             self.reload_engine()
+        self.refresh_polish_status()
+
+    def refresh_polish_status(self):
+        """Look for Ollama in the background (the tray window shows the result) and, when
+        Smart clean-up is on, load the model now so the first dictation isn't slow."""
+        def work():
+            s = self.cfg.whisper
+            url = s.get("ollama_url") or polish.DEFAULTS["ollama_url"]
+            models = polish.ollama_models(url)
+            model = polish.pick_model(s.get("llm_model") or polish.DEFAULTS["llm_model"], models)
+            if models is None:
+                self.polish_status = "Smart needs Ollama (ollama.com); it isn't running, so Light is used"
+            elif not model:
+                self.polish_status = "Ollama has no model yet (ollama pull gemma4); Light is used"
+            else:
+                self.polish_status = f"Smart uses {model} via Ollama"
+                if s.get("polish") == "smart":
+                    try:
+                        polish.warm(model, url)
+                    except Exception as e:
+                        log.warning("could not pre-load %s: %s", model, e)
+            panel = getattr(self, "panel", None)
+            if panel:
+                self.ui.put(panel.refresh)
+        threading.Thread(target=work, daemon=True).start()
 
     # -- hotkey
     def _hotkey_pressed(self):  # runs on the hotkey thread
@@ -891,8 +923,19 @@ class App:
             if self.engine_error:
                 raise RuntimeError(f"speech model failed to load: {self.engine_error}")
             t = time.time()
-            text = self.engine.transcribe(path)
-            log.info("transcribed in %.1fs (%d chars)", time.time() - t, len(text))
+            settings = getattr(self.cfg, "whisper", None) or {}
+            if settings.get("polish") in ("light", "smart"):
+                raw, words, audio = self.engine.transcribe(path, words=True)
+                log.info("transcribed in %.1fs (%d chars)", time.time() - t, len(raw))
+                self.ui.put(lambda: self.overlay.transcribing("Cleaning up…"))
+                t = time.time()
+                text, how = polish.polish(audio, words, settings, log=log.info)
+                if not text.strip():   # never paste nothing when something was said
+                    text, how = raw, "off"
+                log.info("clean-up (%s) in %.1fs (%d chars)", how, time.time() - t, len(text))
+            else:
+                raw = text = self.engine.transcribe(path)
+                log.info("transcribed in %.1fs (%d chars)", time.time() - t, len(text))
         except Exception as e:
             log.exception("transcription failed")
             msg = f"Transcription failed (audio is saved): {e}"
@@ -903,6 +946,9 @@ class App:
             base = os.path.splitext(os.path.basename(path))[0]
             with open(os.path.join(TEXT_DIR, base + ".txt"), "w", encoding="utf-8") as f:
                 f.write(text + "\n")
+            if raw != text:  # what Whisper heard, before clean-up
+                with open(os.path.join(TEXT_DIR, base + ".raw.txt"), "w", encoding="utf-8") as f:
+                    f.write(raw + "\n")
         except Exception:
             log.exception("could not save transcript")
         self.ui.put(lambda: self._deliver(text, target))

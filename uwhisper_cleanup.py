@@ -1,0 +1,377 @@
+"""Optional clean-up layer for uWhisper: turns the verbatim transcript into the text
+the speaker would have typed.
+
+Three levels (whisper setting "polish"):
+  off    paste the transcript as Whisper wrote it
+  light  rules only: drop hesitation fillers (um, uh) that aren't deliberate, stretch
+         words the speaker dragged out ("hellooo"), mark very strongly stressed words
+  smart  the same cues, but a local language model (Gemma via Ollama) does the
+         rewriting: punctuation, which fillers to keep, *italics* / **bold** for stressed
+         words. Falls back to "light" when Ollama isn't running or the answer looks wrong.
+
+The acoustic cues come from the audio itself: for every word Whisper timed, how long it
+really lasted (Whisper's word timestamps cut stretched words short, so the end is pushed
+forward along the loudness envelope), how loud it peaked, and its pitch, each compared
+with the words around it. Nothing leaves the PC.
+"""
+import json
+import re
+import time
+import urllib.request
+
+import numpy as np
+
+DEFAULTS = {
+    "polish": "off",            # off | light | smart
+    "emphasis": "markdown",     # markdown (*italics* / **bold**) | caps | off
+    "llm_model": "gemma4",      # Ollama model for "smart"; any installed model is used if missing
+    "ollama_url": "http://localhost:11434",
+}
+LEVELS = ("off", "light", "smart")
+
+SR = 16000
+HOP = 160           # 10 ms frames
+WIN = 400           # 25 ms analysis window
+
+FILLERS = {"um", "uh", "er", "erm", "mm", "umm", "uhh", "uhm"}
+# Words that are not stressed for emphasis however loud they come out.
+FUNCTION_WORDS = {"the", "a", "an", "and", "or", "but", "so", "to", "of", "in", "on", "at", "for",
+                  "it", "its", "it's", "is", "are", "was", "were", "be", "i", "i'm", "i've", "i'd",
+                  "you", "we", "they", "he", "she", "that", "this", "these", "those", "with", "as",
+                  "if", "then", "than", "like", "just", "my", "your", "our", "me", "us", "do", "did",
+                  "don't", "doesn't", "can", "can't", "will", "would", "could", "should", "have",
+                  "has", "had", "not", "no", "yes", "yeah", "okay", "ok", "well"}
+# Short words people do hold on purpose ("sooo", "nooo"); other function words that come
+# out long ("iiis", "the...") are hesitation.
+HOLDABLE = {"so", "no", "oh", "yes", "yeah", "wow", "ooh", "whoa", "hey", "go", "yay", "aw", "aww", "ugh"}
+# When a filler between commas goes, the comma before it goes too if that word can't end
+# a phrase ("the, um, emotion" -> "the emotion"); otherwise it stays ("One, um, well" -> "One, well").
+NO_COMMA_AFTER = {"the", "a", "an", "to", "of", "in", "on", "at", "for", "with", "and", "or", "but",
+                  "i", "you", "we", "they", "he", "she", "it", "it's", "is", "was", "are", "were",
+                  "my", "your", "our", "their", "that's", "there's", "what", "which", "if", "when",
+                  "because", "than", "as", "by", "from", "about", "into", "be", "very", "really"}
+# A filler right after one of these is being mentioned, not said: "capture the uh".
+QUOTERS = {"the", "a", "an", "that", "this", "those", "these", "say", "said", "says"}
+STRESS_LIGHT = 2.5      # z-score mix above which "light" marks a word (very conservative)
+STRESS_SMART = 1.0      # candidates handed to the language model
+STRETCH_RATIO = 3.0     # voiced length per letter vs. neighbours
+STRETCH_MIN_S = 0.9     # and at least this long in absolute terms
+FILLER_HOLD_S = 1.0     # an "uhhhh" held this long was meant (fillers are long per letter anyway)
+
+_SPLIT = re.compile(r"^(\s*)(.*?)([.,!?…:;\"')]*)$", re.S)  # leading space, word, punctuation
+
+
+def _parts(text):
+    return _SPLIT.match(text).groups()
+
+
+def _core(text):
+    return re.sub(r"[^a-z']", "", text.lower())
+
+
+# --------------------------------------------------------------------------- acoustic cues
+
+def _f0(frame, floor):
+    """Crude pitch of one 25 ms frame by autocorrelation; 0 when unvoiced."""
+    x = frame - frame.mean()
+    if len(x) < WIN or np.abs(x).max() < floor:
+        return 0.0
+    ac = np.correlate(x, x, "full")[len(x) - 1:]
+    lo, hi = SR // 350, SR // 70
+    if hi >= len(ac) or ac[0] <= 0:
+        return 0.0
+    k = lo + int(np.argmax(ac[lo:hi]))
+    return SR / k if ac[k] > 0.5 * ac[0] else 0.0
+
+
+def _local_z(values, half=12):
+    """z-score of each value against the (non-zero) values up to `half` words either side."""
+    v = np.asarray(values, dtype=float)
+    out = np.zeros(len(v))
+    for i in range(len(v)):
+        w = v[max(0, i - half): i + half + 1]
+        w = w[w > 0]
+        if len(w) > 3 and v[i] > 0:
+            out[i] = (v[i] - np.median(w)) / (w.std() + 1e-9)
+    return out
+
+
+def word_cues(audio, words):
+    """Per-word acoustic measurements.
+
+    `words`: [(text, start, end)] as Whisper timed them; `text` keeps its leading space
+    and punctuation so "".join(texts) is the transcript.
+    Returns a list of dicts with text, core (letters only, lower), start, end, dur
+    (voiced length in s), stress (z-score mix of loudness, pitch and length) and
+    stretch (voiced length per letter relative to the words around it).
+    """
+    audio = np.asarray(audio, dtype=np.float32)
+    n = max(0, (len(audio) - WIN) // HOP + 1)
+    blank = [dict(text=t, core=_core(t), start=s, end=e, dur=max(0.0, e - s), wdur=max(0.0, e - s),
+                  n=max(1, len(_core(t))), rms=0.0, f0=0.0, stress=0.0, stretch=1.0) for t, s, e in words]
+    if n < 10 or not words:
+        return blank
+    cs = np.concatenate([[0.0], np.cumsum(audio.astype(np.float64) ** 2)])
+    starts = np.arange(n) * HOP
+    env = np.sqrt((cs[starts + WIN] - cs[starts]) / WIN)
+    floor = max(float(np.percentile(env, 10)) * 4, 0.002)
+
+    cues = []
+    for w, (text, start, end) in enumerate(words):
+        i = max(0, min(n - 1, int(start * SR / HOP)))
+        j = max(i + 1, min(n, int(end * SR / HOP)))
+        # Push the end forward while the voice keeps going (allowing 60 ms dips), so a
+        # dragged-out word isn't cut short by Whisper's timestamp - but never into the
+        # next word.
+        cap = n if w + 1 == len(words) else min(n, int(words[w + 1][1] * SR / HOP) + 5)
+        k, quiet = j, 0
+        while k < cap and quiet < 6:
+            quiet = quiet + 1 if env[k] < floor else 0
+            k += 1
+        j = max(j, k - quiet)
+        voiced = [f for f in (_f0(audio[m * HOP: m * HOP + WIN], floor) for m in range(i, j, 2)) if f > 0]
+        core = _core(text)
+        cues.append(dict(text=text, core=core, start=start, end=j * HOP / SR,
+                         dur=(j - i) * HOP / SR, wdur=max(0.0, end - start), rms=float(env[i:j].max()),
+                         f0=float(np.median(voiced)) if voiced else 0.0,
+                         n=max(1, len(core))))
+    per_letter = [c["dur"] / c["n"] for c in cues]
+    zr, zf, zd = (_local_z([c["rms"] for c in cues]), _local_z([c["f0"] for c in cues]),
+                  _local_z(per_letter))
+    for i, (c, a, b, d) in enumerate(zip(cues, zr, zf, zd)):
+        c["stress"] = round(0.4 * a + 0.4 * b + 0.2 * d, 2)
+        # Stretch is a ratio, not a z-score: how many times longer per letter than the
+        # typical word nearby.
+        near = [per_letter[m] for m in range(max(0, i - 12), min(len(cues), i + 13)) if per_letter[m] > 0]
+        c["stretch"] = round(per_letter[i] / (float(np.median(near)) + 1e-9), 1) if near else 1.0
+    return cues
+
+
+def is_stretched(cues, i):
+    c = cues[i]
+    if c["stretch"] < STRETCH_RATIO or c["dur"] < STRETCH_MIN_S or c["n"] < 2:
+        return False
+    if c["core"] in FILLERS or (c["core"] in FUNCTION_WORDS and c["core"] not in HOLDABLE):
+        return False
+    # A word dragged out right before a filler is hesitation ("improoove the, uh"), not
+    # emphasis; a held word before a pause and a fresh sentence ("hellooo. Like,") is.
+    for nxt in cues[i + 1: i + 3]:
+        if nxt["core"] in FILLERS and nxt["start"] - c["end"] < 1.0:
+            return False
+    return True
+
+
+def is_stressed(c, threshold):
+    return c["stress"] >= threshold and c["n"] >= 3 and c["core"] not in FUNCTION_WORDS
+
+
+def tag_words(cues, threshold=STRESS_SMART):
+    """Transcript with inline acoustic tags: 'hello[stretched x4]', 'really[stressed]'.
+    A filler the speaker meant is written the way a person would type it, so the model
+    keeps it: quoted when it is being mentioned ('capture the "uh"'), stretched when it
+    was held ('uhhhh')."""
+    out = []
+    for i, c in enumerate(cues):
+        tags = []
+        text = c["text"]
+        if c["core"] in FILLERS:
+            if deliberate_filler(cues, i):
+                if c["dur"] >= FILLER_HOLD_S:
+                    text = stretch_word(text, 4)
+                else:
+                    lead, body, tail = _parts(text)
+                    text = f'{lead}"{body}"{tail}'
+        elif is_stretched(cues, i):
+            tags.append(f"stretched x{max(2, round(c['stretch']))}")
+        if is_stressed(c, threshold):
+            tags.append("stressed")
+        if tags:
+            lead, body, tail = _parts(text)
+            text = f"{lead}{body}[{', '.join(tags)}]{tail}"
+        out.append(text)
+    return "".join(out).strip()
+
+
+# --------------------------------------------------------------------------- rules ("light")
+
+def stretch_word(word, ratio):
+    """'hello' x4 -> 'hellooo': repeat the last vowel run."""
+    extra = min(5, max(2, int(ratio) - 1))
+    lead, body, tail = _parts(word)
+    vowels = list(re.finditer(r"[aeiouyAEIOUY]+", body))
+    if _core(body) in FILLERS or _core(body) in ("hmm", "mm", "hm"):
+        body = body + body[-1] * extra          # "uhhhh", "ummm", "hmmmm"
+    elif vowels:
+        v = vowels[-1]
+        body = body[:v.end()] + v.group()[-1] * extra + body[v.end():]
+    elif body:
+        body = body + body[-1] * extra
+    return lead + body + tail
+
+
+def emphasize(word, style, strong=False):
+    lead, body, tail = _parts(word)
+    if style == "caps":
+        body = body.upper()
+    elif style == "markdown":
+        body = f"**{body}**" if strong else f"*{body}*"
+    return lead + body + tail
+
+
+def deliberate_filler(cues, i):
+    """A filler the speaker meant: quoted ('capture the uh') or clearly dragged out.
+    Both Whisper's own timing and the voiced length must say it was held, since the voiced
+    length can run on when the next word follows without a gap."""
+    c = cues[i]
+    if c["dur"] >= FILLER_HOLD_S and c.get("wdur", c["dur"]) >= 0.6:
+        return True
+    if i == 0:
+        return False
+    prev = cues[i - 1]
+    return prev["core"] in QUOTERS and not re.search(r"[.,!?…;:]$", prev["text"].rstrip())
+
+
+def rules_polish(cues, emphasis="markdown"):
+    """Light clean-up without a language model."""
+    cues = [dict(c) for c in cues]
+    keep = []
+    for i, c in enumerate(cues):
+        if c["core"] in FILLERS and not deliberate_filler(cues, i):
+            removed = c["text"].rstrip()
+            ends_sentence = re.search(r"([.!?…]+)$", removed)
+            if ends_sentence and keep:
+                # Sentence-ending punctuation on the filler moves to the word before it
+                # (unless that word already ends the sentence).
+                prev = re.sub(r"[,;:]+$", "", keep[-1].rstrip())
+                keep[-1] = prev if re.search(r"[.!?…]$", prev) else prev + ends_sentence.group(1)
+            elif keep and keep[-1].rstrip().endswith(",") and _core(keep[-1]) in NO_COMMA_AFTER:
+                keep[-1] = keep[-1].rstrip()[:-1]   # "the, um, emotion" -> "the emotion"
+            if i + 1 < len(cues) and re.match(r"^\s*[A-Z]", c["text"]):
+                # A filler that opened the sentence hands its capital to the next word.
+                cues[i + 1]["text"] = re.sub(r"^(\s*)(\w)", lambda m: m.group(1) + m.group(2).upper(),
+                                             cues[i + 1]["text"], count=1)
+            continue
+        text = c["text"]
+        if is_stretched(cues, i):
+            text = stretch_word(text, c["stretch"])
+        elif emphasis != "off" and is_stressed(c, STRESS_LIGHT):
+            text = emphasize(text, emphasis, strong=c["stress"] >= STRESS_LIGHT + 1.0)
+        keep.append(text)
+    out = "".join(keep)
+    out = re.sub(r"\s+([.,!?…;:])", r"\1", out)       # no space before punctuation
+    out = re.sub(r"([.!?…])\s+([a-z])", lambda m: m.group(1) + " " + m.group(2).upper(), out)
+    out = re.sub(r"[ \t]{2,}", " ", out).strip()
+    return out[:1].upper() + out[1:]
+
+
+# --------------------------------------------------------------------------- Ollama ("smart")
+
+SYSTEM_PROMPT = """You are the clean-up layer of a dictation app. You receive a verbatim transcript of what someone said. Some words carry tags in square brackets, attached to the word: word[stressed] means the speaker leaned on that word; word[stretched x4] means they dragged it out about 4 times longer than normal.
+Write the text the speaker would have typed themselves:
+- Fix punctuation, capitalization and sentence breaks. Keep their words, their order, their voice and their meaning. Never summarize, paraphrase, reorder or add anything.
+- Remove hesitation fillers (um, uh, er) and stutters or false starts. But a filler written in quotes ("uh") or dragged out (uhhhh) is one the speaker is quoting or exaggerating on purpose: keep it exactly as written, in its place. Keep interjections that carry a reaction (hmm, ugh, wow, oh).
+- Remove "like" and "you know" only when they are pure verbal tics; keep them when they carry meaning or are clearly used for effect (e.g. "like, like, like").
+- Tags are hints, not orders. Mark a word as emphasized only when it is the kind of word people stress on purpose (an intensifier like really/actually/so, a contrast, a key word), not a function word that merely came out loud. Leave most words plain.
+{emphasis_rule}
+- Write a [stretched] word with its vowel repeated to show the drawn-out sound (hello -> helloooo; more letters for a bigger number). Spelled-out letters (H-E-L-L-O) stay as spelled.
+- Remove every tag. Output only the final text: no quotes around it, no notes, no headings."""
+
+EMPHASIS_RULES = {
+    "markdown": "- Show emphasis the way people do in chat: *italics* for a stressed word, **bold** only for a shouted or very strongly stressed one.",
+    "caps": "- Show emphasis the way people do in chat: write a stressed word in CAPITALS. Use it sparingly.",
+    "off": "- Do not mark emphasis in any way (no italics, bold or capitals); just keep the words.",
+}
+
+
+def ollama_models(url=DEFAULTS["ollama_url"], timeout=1.5):
+    """Names of the models Ollama has, or None when it isn't running."""
+    try:
+        with urllib.request.urlopen(url.rstrip("/") + "/api/tags", timeout=timeout) as r:
+            data = json.load(r)
+        return [m["name"] for m in data.get("models", [])]
+    except Exception:
+        return None
+
+
+def pick_model(wanted, models):
+    """The configured model if Ollama has it, else the first chat-capable one."""
+    if not models:
+        return None
+    for m in models:
+        if m == wanted or m.split(":")[0] == wanted.split(":")[0]:
+            return m
+    for m in models:
+        if "embed" not in m.lower():
+            return m
+    return None
+
+
+def warm(model, url=DEFAULTS["ollama_url"], timeout=180):
+    """Load the model into memory now (and keep it there) so the first dictation isn't slow."""
+    body = json.dumps({"model": model, "keep_alive": "30m"}).encode()
+    req = urllib.request.Request(url.rstrip("/") + "/api/generate", data=body,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        r.read()
+
+
+def llm_polish(tagged, emphasis="markdown", model="gemma4", url=DEFAULTS["ollama_url"], timeout=90):
+    """Ask the local model for the cleaned text. Raises on any failure or a bad answer."""
+    system = SYSTEM_PROMPT.replace("{emphasis_rule}", EMPHASIS_RULES.get(emphasis, EMPHASIS_RULES["off"]))
+    body = {"model": model, "stream": False, "think": False, "keep_alive": "30m",
+            "options": {"temperature": 0.0, "seed": 7, "num_ctx": 8192},  # same text in, same text out
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": tagged}]}
+    req = urllib.request.Request(url.rstrip("/") + "/api/chat", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        answer = json.load(r)["message"]["content"]
+    return check_answer(tagged, answer)
+
+
+def check_answer(tagged, answer):
+    """The model must hand back roughly the same words, cleaned - not a summary or an essay."""
+    out = answer.strip()
+    if len(out) > 1 and out[0] == out[-1] == '"':
+        out = out[1:-1].strip()
+    out = re.sub(r"\[(stressed|stretched[^\]]*|deliberate)\]", "", out)  # a tag it forgot to remove
+    if not out:
+        raise ValueError("empty answer")
+    plain = re.sub(r"\[(stressed|stretched[^\]]*|deliberate)\]", "", tagged)
+    n_in, n_out = len(_words(plain)), len(_words(out))
+    if n_in >= 8 and not 0.55 * n_in <= n_out <= 1.25 * n_in:
+        raise ValueError(f"answer has {n_out} words for {n_in} spoken")
+    return out
+
+
+def _words(text):
+    return re.findall(r"[a-z0-9']+", text.lower())
+
+
+# --------------------------------------------------------------------------- entry point
+
+def polish(audio, words, settings, log=lambda m: None):
+    """Clean the transcript according to `settings` (the whisper settings dict).
+
+    Returns (text, how) with how in off | light | smart. "smart" quietly becomes "light"
+    when Ollama is missing, slow or answers nonsense; the raw transcript is never lost.
+    """
+    mode = settings.get("polish", "off")
+    raw = "".join(t for t, _, _ in words).strip()
+    if mode not in ("light", "smart") or not words:
+        return raw, "off"
+    emphasis = settings.get("emphasis", "markdown")
+    cues = word_cues(audio, words)
+    if mode == "smart":
+        url = settings.get("ollama_url") or DEFAULTS["ollama_url"]
+        model = pick_model(settings.get("llm_model") or DEFAULTS["llm_model"], ollama_models(url))
+        if model:
+            t = time.time()
+            try:
+                text = llm_polish(tag_words(cues), emphasis, model, url)
+                log(f"smart clean-up by {model} in {time.time() - t:.1f}s")
+                return text, "smart"
+            except Exception as e:
+                log(f"smart clean-up failed after {time.time() - t:.1f}s, using light rules: {e}")
+        else:
+            log("Ollama not running or no model installed, using light rules")
+    return rules_polish(cues, emphasis), "light"

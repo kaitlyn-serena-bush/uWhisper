@@ -153,7 +153,10 @@ class Engine:
         self.pipeline = BatchedInferencePipeline(model=model)
         self.device, self.compute_type, self.model_name = device, ct, s["model"]
 
-    def transcribe(self, path):
+    def transcribe(self, path, words=False):
+        """Text of the recording. With words=True: (text, words, audio), where words is
+        [(text, start, end)] as Whisper timed them (each text keeps its leading space and
+        punctuation, so "".join(...) is the transcript) and audio is the 16 kHz signal."""
         s = self.settings
         if self.model is None:
             raise RuntimeError("speech model is not loaded")
@@ -162,7 +165,8 @@ class Engine:
         # makes repetition loops spread); the style prompt is what keeps punctuation steady.
         common = dict(beam_size=int(s["beam_size"]), language=s["language"],
                       condition_on_previous_text=False,
-                      initial_prompt=s.get("style_prompt") or None)
+                      initial_prompt=s.get("style_prompt") or None,
+                      word_timestamps=bool(words))
         try:
             if s["vad"]:
                 # Skip silence: voice detection removes pauses, then chunks run in batches.
@@ -175,9 +179,18 @@ class Engine:
                 segments, _info = self.pipeline.transcribe(
                     audio, batch_size=int(s["batch_size"]), vad_filter=False,
                     clip_timestamps=quiet_chunks(audio), **common)
-            return " ".join(seg.text.strip() for seg in segments).strip()
+            return self._collect(segments, words, audio)
         except Exception as e:  # never lose a recording: fall back to one-pass mode
             self.log(f"parallel transcription failed, retrying one-pass: {e}")
         # One-pass mode: slower, but handles anything.
         segments, _info = self.model.transcribe(audio, vad_filter=False, **common)
-        return " ".join(seg.text.strip() for seg in segments).strip()
+        return self._collect(segments, words, audio)
+
+    @staticmethod
+    def _collect(segments, want_words, audio):
+        segs = list(segments)  # consumes the lazy generator (errors surface here)
+        text = " ".join(seg.text.strip() for seg in segs).strip()
+        if not want_words:
+            return text
+        timed = [(w.word, float(w.start), float(w.end)) for seg in segs for w in (seg.words or [])]
+        return text, timed, audio

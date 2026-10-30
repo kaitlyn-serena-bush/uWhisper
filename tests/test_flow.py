@@ -22,6 +22,7 @@ import soundfile as sf
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+import uwhisper_cleanup as polish  # noqa: E402  (plain Python, safe)
 import uwhisper_storage as storage  # noqa: E402  (plain Python, safe)
 
 SRC = open(os.path.join(ROOT, "uWhisper.pyw"), encoding="utf-8").read()
@@ -159,7 +160,7 @@ class FakeOverlay:
         self.calls = []
 
     def recording(self, rec): self.calls.append("recording")
-    def transcribing(self): self.calls.append("transcribing")
+    def transcribing(self, label="Transcribing…"): self.calls.append(("transcribing", label))
     def message(self, *a): self.calls.append(("message",) + a)
 
 
@@ -175,6 +176,7 @@ def app_ns(tmp_path, **extra):
         "focus_window": lambda hwnd: None,
         "keyboard": types.SimpleNamespace(send=lambda k: None, unhook_all=lambda: None),
         "pyperclip": types.SimpleNamespace(copy=lambda t: None),
+        "polish": polish,
     })
     ns.update(extra)
     app_cls = _node("App")
@@ -228,6 +230,61 @@ def test_full_cycle_pastes_and_saves_text(tmp_path):
     pump(app)
     assert app.state == "idle" and pasted == ["ctrl+v"]
     assert os.listdir(ns["TEXT_DIR"])
+
+
+def _words_engine(raw_words):
+    """An engine whose transcribe(path, words=True) hands back Whisper-style words."""
+    audio = np.zeros(16000, np.float32)
+    words = [(w, i * 0.5, i * 0.5 + 0.3) for i, w in enumerate(raw_words)]
+    raw = "".join(raw_words).strip()
+
+    def transcribe(path, words_wanted=False, **kw):
+        return (raw, words, audio) if kw.get("words") or words_wanted else raw
+    return types.SimpleNamespace(transcribe=lambda p, words=False: transcribe(p, words))
+
+
+def test_light_cleanup_pastes_cleaned_text_and_keeps_the_raw_transcript(tmp_path):
+    copied = []
+    ns, app = app_ns(tmp_path, pyperclip=types.SimpleNamespace(copy=copied.append))
+    app.cfg.whisper = {"polish": "light", "emphasis": "markdown"}
+    app.engine = _words_engine([" Alright,", " um,", " it", " works."])
+    app.toggle(); app.toggle(); pump(app)
+    assert app.state == "idle" and copied == ["Alright, it works."]
+    assert ("transcribing", "Cleaning up…") in app.overlay.calls
+    files = sorted(os.listdir(ns["TEXT_DIR"]), key=len)  # name.txt, name.raw.txt
+    assert len(files) == 2 and files[1].endswith(".raw.txt") and not files[0].endswith(".raw.txt")
+    assert open(os.path.join(ns["TEXT_DIR"], files[0]), encoding="utf-8").read() == "Alright, it works.\n"
+    assert open(os.path.join(ns["TEXT_DIR"], files[1]), encoding="utf-8").read() == "Alright, um, it works.\n"
+
+
+def test_cleanup_off_keeps_the_old_single_transcript(tmp_path):
+    ns, app = app_ns(tmp_path)
+    app.cfg.whisper = {"polish": "off"}
+    app.toggle(); app.toggle(); pump(app)
+    assert app.state == "idle"
+    assert [f for f in os.listdir(ns["TEXT_DIR"]) if f.endswith(".raw.txt")] == []
+
+
+def test_smart_cleanup_without_ollama_still_delivers(tmp_path, monkeypatch):
+    monkeypatch.setattr(polish, "ollama_models", lambda *a, **k: None)
+    copied = []
+    ns, app = app_ns(tmp_path, pyperclip=types.SimpleNamespace(copy=copied.append))
+    app.cfg.whisper = {"polish": "smart", "ollama_url": "http://127.0.0.1:1"}
+    app.engine = _words_engine([" Hello,", " uh,", " world."])
+    app.toggle(); app.toggle(); pump(app)
+    assert app.state == "idle" and copied == ["Hello, world."]
+
+
+def test_cleanup_crash_does_not_lose_the_recording(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("cue analysis exploded")
+    monkeypatch.setattr(polish, "polish", boom)
+    ns, app = app_ns(tmp_path)
+    app.cfg.whisper = {"polish": "light"}
+    app.engine = _words_engine([" Hello."])
+    app.toggle(); app.toggle(); pump(app)
+    assert app.state == "idle"
+    assert any("Transcription failed" in str(c) for c in app.overlay.calls)
 
 
 def test_stop_error_does_not_wedge_state(tmp_path):

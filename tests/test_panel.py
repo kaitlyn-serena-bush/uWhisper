@@ -41,13 +41,14 @@ class FakeApp:
             hotkey=HOTKEY,
             whisper={"device": "auto", "cpu_threads": 0, "model": "large-v3-turbo",
                      "compute_type": "auto", "batch_size": 16, "beam_size": 5,
-                     "language": "en", "vad": True},
+                     "language": "en", "vad": True, "polish": "off", "emphasis": "markdown"},
             cleanup={"amount": 30, "unit": "days", "last_run": None},
         )
         self.state = "idle"
         self.mics = ["Microphone (Realtek(R) Audio)", "Analog (1+2) (RME Fireface UCX II)",
                      "Headset Mic (USB Audio)", "Line In (Focusrite)"]
         self.engine = SimpleNamespace(device="cuda", model_name="large-v3-turbo", compute_type="float16")
+        self.polish_status = "Smart uses gemma4:latest via Ollama"
         self.engine_ready = threading.Event()
         self.engine_ready.set()
         self.engine_error = None
