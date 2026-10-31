@@ -49,13 +49,14 @@ shortcut, pick a microphone, or tune the speech model.
 text files, using the same model and settings as dictation:
 
 ```powershell
-.\transcribe.cmd "D:\Videos\Trip" -o "C:\Users\<you>\Documents\Transcripts"   # --redo, --dry-run, --list paths.txt
+.\transcribe.cmd "D:\Videos\Trip" -o "D:\Transcripts"               # --redo, --dry-run, --list paths.txt
 .\transcribe.cmd serve                                                          # local API on 127.0.0.1:8765
 ```
 
 Transcripts are named `YYYY-MM-DDTHHMMSS-NN.txt` when the recording date is known, files
 that already have one are skipped, and a JSON summary is printed. `uwhisper_mcp.py` offers
-the same thing as an MCP tool. Needs [ffmpeg](https://ffmpeg.org) on the PATH.
+the same thing as an MCP tool. Without `-o`, transcripts go straight into
+`C:\Users\<you>\Documents` (the local one, not OneDrive). Needs [ffmpeg](https://ffmpeg.org) on the PATH.
 
 ## Building from source
 

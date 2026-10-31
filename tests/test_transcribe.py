@@ -382,3 +382,17 @@ def test_real_transcription_of_a_video(tmp_path):
     assert os.path.basename(f["output"]) == "2019-07-04T201500-00.txt"
     text = open(f["output"], encoding="utf-8").read().lower()
     assert "quick brown fox" in text and "lazy dog" in text
+
+
+def test_default_output_is_local_documents_itself():
+    assert T.DEFAULT_OUT == os.path.join(os.path.expanduser("~"), "Documents")
+    assert "onedrive" not in T.DEFAULT_OUT.lower()
+
+
+@needs_ffmpeg
+def test_run_without_output_uses_default(media, tmp_path, monkeypatch):
+    monkeypatch.setattr(T, "DEFAULT_OUT", str(tmp_path / "Documents"))
+    tr, _ = fake()
+    s = tr.run([str(media / "C0001.mp4")])
+    assert s["output_dir"] == str(tmp_path / "Documents")
+    assert os.path.dirname(s["files"][0]["output"]) == str(tmp_path / "Documents")

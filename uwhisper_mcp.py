@@ -27,8 +27,8 @@ TOOL = {
         "model (GPU). Give one file, a list of files, or a folder (searched recursively; any "
         "audio/video format ffmpeg reads). Transcripts are saved as .txt files named "
         "YYYY-MM-DDTHHMMSS-NN.txt when the recording date is known (file name or metadata), "
-        "otherwise after the source file. Default output folder: C:\\Users\\kbush\\Documents\\"
-        "Transcripts. Files that already have a transcript are skipped unless redo is true. "
+        "otherwise after the source file. Default output folder: C:\\Users\\kbush\\Documents "
+        "(local, not OneDrive). Files that already have a transcript are skipped unless redo is true. "
         "Returns a JSON summary listing each file's status (transcribed, skipped, no_audio, "
         "no_speech, failed, would_transcribe) and output path. Use dry_run first for big "
         "folders: transcription takes roughly 1-3% of the audio length on the GPU."),
@@ -37,7 +37,7 @@ TOOL = {
         "properties": {
             "paths": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
                       "description": "File or folder path, or a list of them (absolute Windows paths)."},
-            "output": {"type": "string", "description": "Output folder. Default C:\\Users\\kbush\\Documents\\Transcripts."},
+            "output": {"type": "string", "description": "Output folder. Default C:\\Users\\kbush\\Documents."},
             "redo": {"type": "boolean", "description": "Transcribe again even if a transcript exists. Default false."},
             "recursive": {"type": "boolean", "description": "Search subfolders. Default true."},
             "dry_run": {"type": "boolean", "description": "Only list what would be transcribed and the names. Default false."},

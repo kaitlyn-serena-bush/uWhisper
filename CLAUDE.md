@@ -22,7 +22,7 @@ What it does: ffmpeg pulls the audio into a temp WAV (deleted afterwards), uWhis
 transcribes it with the app's settings from `~\.uwhisper\config.json` (large-v3-turbo on the
 RTX 5090), repeated-sentence loops are collapsed, and the app's Clean-up runs if it's on.
 
-- Output default: `C:\Users\kbush\Documents\Transcripts` (local Documents, never OneDrive).
+- Output default: `C:\Users\kbush\Documents` itself, no subfolder (local Documents, never OneDrive).
   Pass `-o` / `output` for anywhere else (e.g. `C:\Users\kbush\Documents\Captain's Logs\text\2024\videos`).
 - Names: `YYYY-MM-DDTHHMMSS-NN.txt` when the date is known (from the file name, else the
   file's creation-time metadata in UTC, like renamer.py), otherwise `<source name>.txt`.

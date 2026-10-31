@@ -29,7 +29,7 @@ import subprocess
 import tempfile
 import time
 
-DEFAULT_OUT = os.path.join(os.path.expanduser("~"), "Documents", "Transcripts")
+DEFAULT_OUT = os.path.join(os.path.expanduser("~"), "Documents")  # local, never OneDrive
 INDEX_NAME = ".uwhisper-transcripts.json"
 CONF_PATH = os.path.join(os.path.expanduser("~"), ".uwhisper", "config.json")
 NO_AUDIO = "[no audio]"
