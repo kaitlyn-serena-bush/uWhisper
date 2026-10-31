@@ -174,6 +174,16 @@ def test_style_prompt_can_be_switched_off(tmp_path, empty):
     assert e.pipeline.calls[0]["initial_prompt"] is None
 
 
+@pytest.mark.parametrize("vad", [False, True])
+def test_timed_segments_only_when_asked(tmp_path, vad):
+    """Dictation keeps the fast untimed batch mode; file transcription asks for timed
+    segments (untimed mode drops sentences in conversations)."""
+    e, path = _fake_engine(tmp_path, vad=vad)
+    e.transcribe(path)
+    e.transcribe(path, timestamps=True)
+    assert [kw["without_timestamps"] for kw in e.pipeline.calls] == [True, False]
+
+
 class _Word:
     def __init__(self, word, start, end):
         self.word, self.start, self.end = word, start, end

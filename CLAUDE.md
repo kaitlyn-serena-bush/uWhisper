@@ -1,0 +1,35 @@
+# uWhisper
+
+Windows dictation app (tray + hotkey) plus a backend tool that transcribes audio/video files.
+Run tests with `.venv\Scripts\python -m pytest tests` (add `-m "not slow"` for the quick ones).
+
+# Transcribing files (any agent)
+
+To transcribe anything (one file, a list of files, or a folder; any audio or video format):
+
+- MCP tool `transcribe` (server `uwhisper`) if it's loaded: `paths` (string or list), optional
+  `output`, `redo`, `recursive`, `dry_run`, `polish` (off/light/smart), `language`.
+- Otherwise the command line:
+  ```
+  "C:\Users\kbush\Documents\My Code\uWhisper\transcribe.cmd" "C:\path\to\file-or-folder" [more paths] [-o OUTPUT_FOLDER] [--redo] [--dry-run]
+  ```
+  `--list paths.txt` reads one path per line. The JSON summary goes to stdout, progress to stderr.
+  Run big folders in the background; it's about 1-3% of the audio length on the GPU.
+- Or the local API: `transcribe.cmd serve` then `POST http://127.0.0.1:8765/transcribe`
+  with `{"paths": [...], "output": "...", "redo": false}`.
+
+What it does: ffmpeg pulls the audio into a temp WAV (deleted afterwards), uWhisper's engine
+transcribes it with the app's settings from `~\.uwhisper\config.json` (large-v3-turbo on the
+RTX 5090), repeated-sentence loops are collapsed, and the app's Clean-up runs if it's on.
+
+- Output default: `C:\Users\kbush\Documents\Transcripts` (local Documents, never OneDrive).
+  Pass `-o` / `output` for anywhere else (e.g. `C:\Users\kbush\Documents\Captain's Logs\text\2024\videos`).
+- Names: `YYYY-MM-DDTHHMMSS-NN.txt` when the date is known (from the file name, else the
+  file's creation-time metadata in UTC, like renamer.py), otherwise `<source name>.txt`.
+  Videos with no sound get `[no audio]`, silence gets `[no speech]`.
+- Files that already have a transcript in the output folder are skipped unless `redo`.
+  `.uwhisper-transcripts.json` in the output folder records which source made which file.
+- Code: `uwhisper_transcribe.py` (logic), `transcribe.py` (CLI + API), `uwhisper_mcp.py`
+  (MCP server, no extra packages), tests in `tests/test_transcribe.py`.
+- The old `My Code\Transcriber` scripts (toAudio.py, toText.py, transcribe_*.py) are retired;
+  use this instead.

@@ -43,6 +43,20 @@ shortcut, pick a microphone, or tune the speech model.
 - **Uninstall** from *Settings → Apps → Installed apps*. You'll be asked whether to also
   delete the speech model and your recordings.
 
+## Transcribing files (running from source)
+
+`transcribe.cmd` turns speech in any audio or video file, list of files, or folder into
+text files, using the same model and settings as dictation:
+
+```powershell
+.\transcribe.cmd "D:\Videos\Trip" -o "C:\Users\<you>\Documents\Transcripts"   # --redo, --dry-run, --list paths.txt
+.\transcribe.cmd serve                                                          # local API on 127.0.0.1:8765
+```
+
+Transcripts are named `YYYY-MM-DDTHHMMSS-NN.txt` when the recording date is known, files
+that already have one are skipped, and a JSON summary is printed. `uwhisper_mcp.py` offers
+the same thing as an MCP tool. Needs [ffmpeg](https://ffmpeg.org) on the PATH.
+
 ## Building from source
 
 Needs Windows and Python 3.13.

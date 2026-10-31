@@ -153,10 +153,14 @@ class Engine:
         self.pipeline = BatchedInferencePipeline(model=model)
         self.device, self.compute_type, self.model_name = device, ct, s["model"]
 
-    def transcribe(self, path, words=False):
+    def transcribe(self, path, words=False, timestamps=False):
         """Text of the recording. With words=True: (text, words, audio), where words is
         [(text, start, end)] as Whisper timed them (each text keeps its leading space and
-        punctuation, so "".join(...) is the transcript) and audio is the 16 kHz signal."""
+        punctuation, so "".join(...) is the transcript) and audio is the 16 kHz signal.
+
+        timestamps=True lets Whisper split each chunk into timed segments. Slightly slower,
+        but on recordings with several people or background talk (phone videos) the default
+        untimed batch mode often keeps only one sentence of a 25 s chunk."""
         s = self.settings
         if self.model is None:
             raise RuntimeError("speech model is not loaded")
@@ -167,18 +171,19 @@ class Engine:
                       condition_on_previous_text=False,
                       initial_prompt=s.get("style_prompt") or None,
                       word_timestamps=bool(words))
+        batched = dict(common, without_timestamps=not timestamps)
         try:
             if s["vad"]:
                 # Skip silence: voice detection removes pauses, then chunks run in batches.
                 # Fastest, but can drop very quiet speech.
                 segments, _info = self.pipeline.transcribe(
-                    audio, batch_size=int(s["batch_size"]), vad_filter=True, **common)
+                    audio, batch_size=int(s["batch_size"]), vad_filter=True, **batched)
             else:
                 # Keep everything: cut into ~25 s pieces at the quietest nearby moment
                 # (so words aren't split), then transcribe the pieces in parallel.
                 segments, _info = self.pipeline.transcribe(
                     audio, batch_size=int(s["batch_size"]), vad_filter=False,
-                    clip_timestamps=quiet_chunks(audio), **common)
+                    clip_timestamps=quiet_chunks(audio), **batched)
             return self._collect(segments, words, audio)
         except Exception as e:  # never lose a recording: fall back to one-pass mode
             self.log(f"parallel transcription failed, retrying one-pass: {e}")
