@@ -31,5 +31,5 @@ RTX 5090), repeated-sentence loops are collapsed, and the app's Clean-up runs if
   `.uwhisper-transcripts.json` in the output folder records which source made which file.
 - Code: `uwhisper_transcribe.py` (logic), `transcribe.py` (CLI + API), `uwhisper_mcp.py`
   (MCP server, no extra packages), tests in `tests/test_transcribe.py`.
-- The old `My Code\Transcriber` scripts (toAudio.py, toText.py, transcribe_*.py) are retired;
-  use this instead.
+- The old `My Code\Transcriber` scripts (toAudio.py, toText.py, transcribe_*.py) are retired
+  (archived in `My Code\_archive\transcriber`); use this instead.
