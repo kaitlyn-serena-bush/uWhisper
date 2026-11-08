@@ -256,25 +256,61 @@ def deliberate_filler(cues, i):
     return prev["core"] in QUOTERS and not re.search(r"[.,!?…;:]$", prev["text"].rstrip())
 
 
+def _drop_filler(keep, cues, i):
+    """Leave out filler cues[i]: fix up the punctuation of the word kept before it and
+    the capital of the word after it. `keep` is the text kept so far (edited in place)."""
+    c = cues[i]
+    removed = c["text"].rstrip()
+    ends_sentence = re.search(r"([.!?…]+)$", removed)
+    if ends_sentence and keep:
+        # Sentence-ending punctuation on the filler moves to the word before it
+        # (unless that word already ends the sentence).
+        prev = re.sub(r"[,;:]+$", "", keep[-1].rstrip())
+        keep[-1] = prev if re.search(r"[.!?…]$", prev) else prev + ends_sentence.group(1)
+    elif keep and keep[-1].rstrip().endswith(",") and _core(keep[-1]) in NO_COMMA_AFTER:
+        keep[-1] = keep[-1].rstrip()[:-1]   # "the, um, emotion" -> "the emotion"
+    if i + 1 < len(cues) and re.match(r"^\s*[A-Z]", c["text"]):
+        # A filler that opened the sentence hands its capital to the next word.
+        cues[i + 1]["text"] = re.sub(r"^(\s*)(\w)", lambda m: m.group(1) + m.group(2).upper(),
+                                     cues[i + 1]["text"], count=1)
+
+
+def _tidy(out):
+    out = re.sub(r"\s+([.,!?…;:])", r"\1", out)       # no space before punctuation
+    out = re.sub(r"([.!?…])\s+([a-z])", lambda m: m.group(1) + " " + m.group(2).upper(), out)
+    out = re.sub(r"[ \t]{2,}", " ", out).strip()
+    return out[:1].upper() + out[1:]
+
+
+# Hesitation sounds that never belong in the text when clean-up is off.
+HESITATIONS = {"um", "umm", "uh", "uhh", "uhm", "er", "erm"}
+
+
+def drop_fillers(text):
+    """Remove um/uh from plain text (clean-up "off"), fixing the commas and capitals
+    around them: "So, um, it works. Uh, yes." -> "So, it works. Yes." Whisper is asked
+    to write fillers down (that keeps its punctuation steady), so they go here."""
+    tokens = re.findall(r"\s*\S+", text)
+    cues = [{"text": t, "core": _core(t)} for t in tokens]
+    if not any(c["core"] in HESITATIONS for c in cues):
+        return text
+    keep = []
+    for i, c in enumerate(cues):
+        if c["core"] in HESITATIONS:
+            _drop_filler(keep, cues, i)
+        else:
+            keep.append(c["text"])
+    out = "".join(keep)
+    return _tidy(out) if out.strip() else ""
+
+
 def rules_polish(cues, emphasis="markdown"):
     """Light clean-up without a language model."""
     cues = [dict(c) for c in cues]
     keep = []
     for i, c in enumerate(cues):
         if c["core"] in FILLERS and not deliberate_filler(cues, i):
-            removed = c["text"].rstrip()
-            ends_sentence = re.search(r"([.!?…]+)$", removed)
-            if ends_sentence and keep:
-                # Sentence-ending punctuation on the filler moves to the word before it
-                # (unless that word already ends the sentence).
-                prev = re.sub(r"[,;:]+$", "", keep[-1].rstrip())
-                keep[-1] = prev if re.search(r"[.!?…]$", prev) else prev + ends_sentence.group(1)
-            elif keep and keep[-1].rstrip().endswith(",") and _core(keep[-1]) in NO_COMMA_AFTER:
-                keep[-1] = keep[-1].rstrip()[:-1]   # "the, um, emotion" -> "the emotion"
-            if i + 1 < len(cues) and re.match(r"^\s*[A-Z]", c["text"]):
-                # A filler that opened the sentence hands its capital to the next word.
-                cues[i + 1]["text"] = re.sub(r"^(\s*)(\w)", lambda m: m.group(1) + m.group(2).upper(),
-                                             cues[i + 1]["text"], count=1)
+            _drop_filler(keep, cues, i)
             continue
         text = c["text"]
         if is_stretched(cues, i):
@@ -285,11 +321,7 @@ def rules_polish(cues, emphasis="markdown"):
         elif emphasis != "off" and is_stressed(c, STRESS_LIGHT):
             text = emphasize(text, emphasis, strong=c["stress"] >= STRESS_LIGHT + 1.0)
         keep.append(text)
-    out = "".join(keep)
-    out = re.sub(r"\s+([.,!?…;:])", r"\1", out)       # no space before punctuation
-    out = re.sub(r"([.!?…])\s+([a-z])", lambda m: m.group(1) + " " + m.group(2).upper(), out)
-    out = re.sub(r"[ \t]{2,}", " ", out).strip()
-    return out[:1].upper() + out[1:]
+    return _tidy("".join(keep))
 
 
 # --------------------------------------------------------------------------- Ollama ("smart")
@@ -439,7 +471,7 @@ def polish(audio, words, settings, log=lambda m: None):
     mode = settings.get("polish", "off")
     raw = "".join(t for t, _, _ in words).strip()
     if mode not in ("light", "smart") or not words:
-        return raw, "off"
+        return drop_fillers(raw), "off"
     emphasis = settings.get("emphasis", "markdown")
     cues = word_cues(audio, words)
     if mode == "smart":

@@ -78,6 +78,8 @@ def quiet_chunks(audio, target=25.0, search=5.0, sr=16000):
 # going and writes down fillers (um, uh, hmm) instead of dropping them. Without it, the
 # first filler it hears tips it into a lowercase, unpunctuated "verbatim" style for the
 # rest of the chunk. Measured on a real 2.5 min dictation: no speed cost at all.
+# The um/uh it writes down are removed afterwards (uwhisper_cleanup.drop_fillers); a
+# prompt without fillers was tried and made Whisper skip whole sentences.
 STYLE_PROMPT = ("Um, so, like, here's what I'm thinking about uWhisper... Hmm. Okay, uh, yeah! "
                 "Well, I mean, it's actually really good, right? Let me, um, explain.")
 

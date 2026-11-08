@@ -934,7 +934,8 @@ class App:
                     text, how = raw, "off"
                 log.info("clean-up (%s) in %.1fs (%d chars)", how, time.time() - t, len(text))
             else:
-                raw = text = self.engine.transcribe(path)
+                heard = self.engine.transcribe(path)
+                raw = text = polish.drop_fillers(heard) or heard  # no um/uh, no .raw copy
                 log.info("transcribed in %.1fs (%d chars)", time.time() - t, len(text))
         except Exception as e:
             log.exception("transcription failed")

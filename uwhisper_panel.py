@@ -84,7 +84,7 @@ OPTION_INFO = {
         "base.en": "Smallest and fastest. Lower accuracy, fine for quick notes.",
     },
     "polish": {
-        "off": "Pastes exactly what Whisper heard, fillers and all.",
+        "off": "Pastes what Whisper heard, minus the ums and uhs.",
         "light": "Simple rules: drops um and uh unless you meant them, stretches held words (hellooo).",
         "smart": "A local AI model (Ollama) rewrites it the way you'd type it. Needs Ollama; "
                  "otherwise Light is used.",

@@ -399,3 +399,29 @@ def test_warm_asks_ollama_to_keep_the_model_loaded(monkeypatch):
 def test_defaults_shape():
     assert cl.DEFAULTS["polish"] in cl.LEVELS and cl.DEFAULTS["emphasis"] in ("markdown", "caps", "off")
     assert cl.DEFAULTS["ollama_url"].startswith("http://localhost")
+
+
+# --------------------------------------------------------------------------- clean-up off: no um/uh
+
+@pytest.mark.parametrize("heard,typed", [
+    ("That's, uh, not ideal.", "That's not ideal."),
+    ("Uh, can you explain why?", "Can you explain why?"),
+    ("When this is running, uh, in the background, um, I want it.", "When this is running, in the background, I want it."),
+    ("It misses a lot of the, um, emotion.", "It misses a lot of the emotion."),
+    ("I'm not sure. Um... I want you to do it.", "I'm not sure. I want you to do it."),
+    ("It just goes off java.exe. Um, if we're doing tests.", "It just goes off java.exe. If we're doing tests."),
+    ("Okay, so it works, uh.", "Okay, so it works."),
+    ("We can track ums and stuff, umbrella, Uhura.", "We can track ums and stuff, umbrella, Uhura."),
+    ("No fillers here.", "No fillers here."),
+])
+def test_drop_fillers_removes_um_and_uh_from_plain_text(heard, typed):
+    assert cl.drop_fillers(heard) == typed
+
+
+def test_drop_fillers_of_only_fillers_is_empty():
+    assert cl.drop_fillers("Um, uh.") == ""
+
+
+def test_polish_off_still_drops_fillers():
+    words = [(" Alright,", 0, 0.3), (" um,", 0.3, 0.6), (" it", 0.6, 0.8), (" works.", 0.8, 1.0)]
+    assert cl.polish(None, words, {"polish": "off"}) == ("Alright, it works.", "off")

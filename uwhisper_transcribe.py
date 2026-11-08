@@ -374,7 +374,9 @@ class Transcriber:
             text, _how = cleanup.polish(audio, words, s, log=self.log)
             text = collapse_repetition(text) if text.strip() else raw
         else:
-            raw = text = collapse_repetition(self._engine_transcribe(wav))
+            import uwhisper_cleanup as cleanup
+            heard = collapse_repetition(self._engine_transcribe(wav))
+            raw = text = cleanup.drop_fillers(heard) or heard  # no um/uh, no .raw copy
         return text, raw
 
     def run(self, paths, out_dir=None, redo=False, recursive=True, dry_run=False,

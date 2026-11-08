@@ -34,7 +34,8 @@ shortcut, pick a microphone, or tune the speech model.
   **30 days** by default; change that under *Keep audio for* in the tray window.
   Transcripts are kept forever.
 - **Clean-up** (tray window → gear → *Clean-up*) turns what you said into what you would
-  have typed. *Light* drops stray "um"s and "uh"s and stretches words you held ("hellooo").
+  have typed. "um"s and "uh"s are always left out, even with clean-up off. *Light* also
+  stretches words you held ("hellooo") and keeps a filler you clearly meant ("uhhhh").
   *Smart* hands the transcript, plus what the audio says about which words you stressed or
   dragged out, to a local AI model through [Ollama](https://ollama.com) (install it and run
   `ollama pull gemma4`), which fixes punctuation and marks emphasis as *italics* / **bold**,
