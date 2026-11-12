@@ -733,8 +733,11 @@ class App:
 
     def reset_whisper(self):
         before = {k: self.cfg.whisper.get(k) for k in uwhisper_engine.RELOAD_KEYS}
+        words = self.cfg.whisper.get("custom_words")  # the user's word list isn't a setting to reset
         self.cfg.whisper.update(uwhisper_engine.DEFAULTS)
         self.cfg.whisper.update(polish.DEFAULTS)
+        if words:
+            self.cfg.whisper["custom_words"] = words
         self.cfg.save()
         if any(before[k] != self.cfg.whisper[k] for k in before):
             self.reload_engine()
@@ -932,6 +935,7 @@ class App:
                 text, how = polish.polish(audio, words, settings, log=log.info)
                 if not text.strip():   # never paste nothing when something was said
                     text, how = raw, "off"
+                text = polish.collapse_loops(text)
                 log.info("clean-up (%s) in %.1fs (%d chars)", how, time.time() - t, len(text))
             else:
                 heard = self.engine.transcribe(path)

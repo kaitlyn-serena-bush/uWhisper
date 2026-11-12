@@ -549,3 +549,37 @@ def test_screenshots(panel):
     shot(p, "settings.png")
     click(p, ("model", "row"))
     shot(p, "settings_dropdown.png")
+
+
+# ---------------------------------------------------------------- custom words box
+def test_custom_words_box_types_and_saves(panel):
+    p = panel
+    p._go("settings")
+    pump(p)
+    click(p, ("text", "custom_words"))
+    assert p.editing == "custom_words" and isinstance(p.entry, tk.Text)
+    p.entry.insert("end", "Act Zero,Grimoire , stake,\nGrimoire")
+    p.entry.event_generate("<Return>")
+    pump(p)
+    assert p.editing is None and p.entry is None
+    assert ("set_whisper", "custom_words", "Act Zero, Grimoire, stake") in p.app.calls
+    assert row(p, ("text", "custom_words")) is not None  # box is back, showing the list
+
+
+def test_custom_words_escape_keeps_old_list(panel):
+    p = panel
+    p.app.cfg.whisper["custom_words"] = "uMsg"
+    p._go("settings")
+    pump(p)
+    click(p, ("text", "custom_words"))
+    p.entry.insert("end", ", junk")
+    p.entry.event_generate("<Escape>")
+    pump(p)
+    assert p.editing is None and p.win is not None
+    assert p.app.cfg.whisper["custom_words"] == "uMsg"
+    assert not [c for c in p.app.calls if c[:2] == ("set_whisper", "custom_words")]
+
+
+def test_long_word_list_wraps_to_three_lines(panel):
+    shown = panel._wrap(", ".join(f"Word{i}" for i in range(80)), 300, 3)
+    assert shown.count("\n") == 2 and shown.endswith("…")

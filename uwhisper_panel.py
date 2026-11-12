@@ -64,6 +64,9 @@ SETTINGS = [
     ("language", "Language", None, "segment",
      [("en", "English"), (None, "Auto-detect")]),
     ("vad", "Skip silence", "Skips pauses for extra speed, but may drop very quiet words.", "switch", None),
+    ("custom_words", "Custom words",
+     "Names and unusual words you say, separated by commas. Whisper leans toward these spellings.",
+     "text", None),
     ("polish_heading", "Clean-up", None, "heading", None),
     ("polish", "Clean-up",
      "Turns what you said into what you would have typed: punctuation, filler words, emphasis. "
@@ -401,7 +404,7 @@ class Panel:
             self._draw()
             cursor = ""
             if key:
-                cursor = "xterm" if isinstance(key, tuple) and key[0] == "num" else "hand2"
+                cursor = "xterm" if isinstance(key, tuple) and key[0] in ("num", "text") else "hand2"
             self.cv.configure(cursor=cursor)
 
     def _on_press(self, e):
@@ -562,8 +565,37 @@ class Panel:
         self._draw()
         self.entry.focus_set()
 
+    # -- typing a word list into a text box
+    def _start_text_edit(self, key):
+        if self.editing:
+            self._commit_edit()
+        self.editing = key
+        self.edit_limits = None  # marks a text box (numbers have (lo, hi, step))
+        self.edit_commit = lambda v, k=key: self.app.set_whisper(k, v)
+        S = self.S
+        self.entry = tk.Text(self.cv, bg=CARD, fg=TEXT, insertbackground=TEXT, relief="flat",
+                             wrap="word", font=("Segoe UI", 10), padx=int(8 * S), pady=int(5 * S),
+                             highlightthickness=1, highlightcolor=ACCENT, highlightbackground=ACCENT)
+        self.entry.insert("1.0", self.app.cfg.whisper.get(key) or "")
+        self.entry.mark_set("insert", "end")
+        done = lambda e: (self._commit_edit(), "break")[-1]  # noqa: E731
+        self.entry.bind("<Return>", done)
+        self.entry.bind("<KP_Enter>", done)
+        self.entry.bind("<Escape>", lambda e: (self._cancel_edit(), self._draw(), "break")[-1])
+        self.entry.bind("<FocusOut>", lambda e: self._commit_edit())
+        self._draw()
+        self.entry.focus_set()
+
     def _commit_edit(self):
         if not self.editing:
+            return
+        if self.edit_limits is None:  # text box: tidy the list and save it as is
+            commit = self.edit_commit
+            words = [w.strip() for w in re.split(r"[,\n;]+", self.entry.get("1.0", "end")) if w.strip()]
+            self._cancel_edit()
+            commit(", ".join(dict.fromkeys(words)))
+            if self.win:
+                self._draw()
             return
         lo, hi, step = self.edit_limits
         commit = self.edit_commit
@@ -984,6 +1016,28 @@ class Panel:
                 y += rh
                 continue
 
+            if kind == "text":
+                ly = y + 20 * S
+                self._label(P, ly, label, info, key)
+                bx0, by0, bh = P, y + 36 * S, 62 * S
+                if self.editing == key:
+                    if cv.find_withtag("entrywin"):
+                        cv.coords("entrywin", bx0, by0)
+                    else:
+                        cv.create_window(bx0, by0, window=self.entry, anchor="nw",
+                                         width=vx1 - bx0, height=bh, tags=("keep", "entrywin"))
+                else:
+                    tkey = ("text", key)
+                    self._rrect(bx0, by0, vx1, by0 + bh, 6 * S,
+                                fill=HOVER if self.hover == tkey else CARD, outline="")
+                    shown = self._wrap(cur or "", vx1 - bx0 - 20 * S, 3)
+                    cv.create_text(bx0 + 10 * S, by0 + 6 * S, anchor="nw", font=f_body,
+                                   text=shown or "Click to add names, e.g. Act Zero, Grimoire",
+                                   fill=TEXT if shown else DIM)
+                    self._hit(by0, by0 + bh, tkey, lambda k=key: self._start_text_edit(k), bx0, vx1)
+                y += 36 * S + bh + 10 * S
+                continue
+
             rh = 46 * S
             cy = y + rh / 2
             if kind in ("dropdown", "switch") and self.hover == (key, "row"):
@@ -1070,6 +1124,23 @@ class Panel:
         if self._tooltip:
             y = max(y, self._draw_tooltip(*self._tooltip, page_bottom=y))
         return y
+
+    def _wrap(self, text, width, max_lines):
+        """Word-wrap `text` to `width` pixels in the body font, at most `max_lines` (ends in …)."""
+        lines, line = [], ""
+        for word in text.split():
+            test = f"{line} {word}".strip()
+            if line and self.body_font.measure(test) > width:
+                lines.append(line)
+                line = word
+            else:
+                line = test
+        if line:
+            lines.append(line)
+        if len(lines) > max_lines:
+            lines = lines[:max_lines]
+            lines[-1] = lines[-1].rstrip(",") + " …"
+        return "\n".join(lines)
 
     def _label(self, x, cy, label, info, key):
         """Row label, with an (i) icon after it that shows a bubble on hover."""

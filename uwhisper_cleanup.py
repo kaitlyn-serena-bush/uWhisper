@@ -282,6 +282,21 @@ def _tidy(out):
     return out[:1].upper() + out[1:]
 
 
+# A piece repeated 8+ times in a row ("Quar... Quar... Quar..." x14): Whisper got stuck.
+# Real speech in past dictations repeats at most 6 times ("No, no, no, no, no, no"), so
+# anything said on purpose is left alone.
+_LOOP = re.compile(r"(\b\w[^\n]{0,60}?[\s.,!?…-]+)\1{7,}", re.IGNORECASE)
+
+
+def looped(text):
+    return bool(text and _LOOP.search(text))
+
+
+def collapse_loops(text):
+    """Keep one copy of a piece Whisper repeated 8+ times in a row."""
+    return re.sub(r" {2,}", " ", _LOOP.sub(r"\1", text)).strip() if text else text
+
+
 # Hesitation sounds that never belong in the text when clean-up is off.
 HESITATIONS = {"um", "umm", "uh", "uhh", "uhm", "er", "erm"}
 

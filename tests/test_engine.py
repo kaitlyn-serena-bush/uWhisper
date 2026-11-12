@@ -640,3 +640,31 @@ def test_gpu_large_v3_turbo(tts_clips):
         print(f"[gpu turbo vad={vad}] {name} ({dur:.1f}s audio): recall={r:.0%} {dt:.2f}s "
               f"({dur/dt:.0f}x realtime)")
     assert not logs, logs
+
+
+# ---------------------------------------------------------------- loops and custom words
+def test_custom_words_tidied_into_one_hint():
+    assert eng.custom_words("") is None
+    assert eng.custom_words(None) is None
+    assert eng.custom_words(" Act Zero,Grimoire ,\n stake;; Grimoire ") == "Act Zero, Grimoire, stake"
+    assert eng.custom_words(["uMsg", " uWhisper "]) == "uMsg, uWhisper"
+
+
+def test_loop_found_and_collapsed():
+    stuck = "and it's Mothul " + "Quar... " * 14 + "First name? Priority."
+    assert eng.looped(stuck)
+    assert eng.collapse_loops(stuck) == "and it's Mothul Quar... First name? Priority."
+    assert eng.collapse_loops("Thank you. " * 10).strip() == "Thank you."
+
+
+def test_repeats_said_on_purpose_are_kept():
+    # real dictations: at most 6 in a row
+    for said in ("No, no, no, no, no, no, I said stop.", "Meow meow meow meow meow",
+                 "Test, test, test.", "very very very good"):
+        assert not eng.looped(said)
+        assert eng.collapse_loops(said) == said
+
+
+def test_custom_words_in_defaults():
+    assert DEFAULTS["custom_words"] == ""
+    assert "custom_words" not in RELOAD_KEYS  # no model reload just for a word list

@@ -7,8 +7,10 @@ Speed tricks:
   pauses (voice detection) and transcribes many chunks at once in parallel.
 """
 import os
+import re
 
 import uwhisper_gpu as gpu  # noqa: E402
+from uwhisper_cleanup import collapse_loops, looped  # noqa: E402,F401  (plain Python)
 
 gpu.ready()  # put cuBLAS on the DLL path if it's already here (bundled or downloaded)
 
@@ -93,7 +95,17 @@ DEFAULTS = {
     "vad": False,                # skip silent parts (faster, but can drop quiet words)
     "cpu_threads": 0,            # 0 = all cores
     "style_prompt": STYLE_PROMPT,  # sample text whose punctuation style Whisper copies; "" = off
+    "custom_words": "",          # names and odd words, comma-separated; Whisper leans toward them
 }
+
+
+def custom_words(value):
+    """The custom-words setting as the hint Whisper gets: "a, b, c", or None when empty.
+    Accepts a string (comma or line separated) or a list."""
+    if isinstance(value, (list, tuple)):
+        value = ",".join(map(str, value))
+    parts = [p.strip() for p in re.split(r"[,\n;]+", value or "") if p.strip()]
+    return ", ".join(dict.fromkeys(parts)) or None
 
 # Settings that need the model reloaded when they change.
 RELOAD_KEYS = ("device", "model", "compute_type", "cpu_threads")
@@ -167,11 +179,23 @@ class Engine:
         if self.model is None:
             raise RuntimeError("speech model is not loaded")
         audio = load_audio_16k(path)
+        result = self._run(audio, s, words, timestamps)
+        if looped(result[0] if words else result) and s["vad"]:
+            # Skip-silence + the style prompt sometimes gets stuck repeating a word it can't
+            # make out ("Quar... Quar... Quar..."). Keeping the pauses gives it the context back.
+            self.log("transcript repeats itself, retrying without skip-silence")
+            result = self._run(audio, dict(s, vad=False), words, timestamps)
+        if not words:
+            return collapse_loops(result)
+        return result
+
+    def _run(self, audio, s, words, timestamps):
         # Each chunk is decoded on its own (no conditioning on earlier text, which is what
         # makes repetition loops spread); the style prompt is what keeps punctuation steady.
         common = dict(beam_size=int(s["beam_size"]), language=s["language"],
                       condition_on_previous_text=False,
                       initial_prompt=s.get("style_prompt") or None,
+                      hotwords=custom_words(s.get("custom_words")),
                       word_timestamps=bool(words))
         batched = dict(common, without_timestamps=not timestamps)
         try:
