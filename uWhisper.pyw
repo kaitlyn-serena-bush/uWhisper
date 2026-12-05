@@ -181,7 +181,7 @@ import uwhisper_gpu as gpu  # noqa: E402
 from uwhisper_hotkey import SystemHotkey  # noqa: E402
 import uwhisper_theme as T  # noqa: E402
 from uwhisper_logo import draw_icon  # noqa: E402
-from uwhisper_panel import Panel  # noqa: E402
+from uwhisper_panel import Panel, primary_monitor, sync_scale  # noqa: E402
 
 
 class TrayIcon(pystray.Icon):
@@ -406,9 +406,8 @@ class Overlay:
     def __init__(self, root, on_click):
         self.root = root
         self.on_click = on_click
-        self.scale = root.winfo_fpixels("1i") / 96.0
-        S = self.scale
-        self.W, self.H = int(250 * S), int(54 * S)
+        self.scale = sync_scale(root)
+        self._size()
         self.win = tk.Toplevel(root)
         self.win.overrideredirect(True)
         self.win.configure(bg=KEY)
@@ -434,10 +433,31 @@ class Overlay:
         self._hide_job = None
         self._tick()
 
+    def _size(self):
+        S = self.scale
+        self.W, self.H = int(250 * S), int(54 * S)
+        self.font = ("Segoe UI Semibold", -round(11 * 96 / 72 * S))  # 11 pt, in real pixels
+
     def _place(self):
-        l, t, r, b = work_area()
+        """Bottom-right corner of the main screen's work area, measured now. The screen can
+        change while the app runs (monitor asleep at startup, scaling or resolution changed),
+        so the scale is re-read and the window moved with Windows itself rather than Tk,
+        whose idea of the screen is fixed at startup."""
+        if not hasattr(self, "hwnd"):
+            l, t, r, b = work_area()
+            m = int(16 * self.scale)
+            self.win.geometry(f"{self.W}x{self.H}+{r - self.W - m}+{b - self.H - m}")
+            return
+        scale = sync_scale(self.root)
+        if abs(scale - self.scale) > 0.01:
+            log.info("screen scale changed %.2f -> %.2f; resizing the overlay", self.scale, scale)
+            self.scale = scale
+            self._size()
+            self.cv.config(width=self.W, height=self.H)
+        _, (l, t, r, b) = primary_monitor()
         m = int(16 * self.scale)
-        self.win.geometry(f"{self.W}x{self.H}+{r - self.W - m}+{b - self.H - m}")
+        user32.SetWindowPos(self.hwnd, wt.HWND(-1), r - self.W - m, b - self.H - m,
+                            self.W, self.H, 0x0010)  # topmost, SWP_NOACTIVATE
 
     def show(self):
         if self._hide_job:
@@ -496,7 +516,7 @@ class Overlay:
         if not self.mode:
             return
         self._pill()
-        font = ("Segoe UI Semibold", 11)
+        font = self.font
         if self.mode == "rec":
             pulse = 0.55 + 0.45 * abs(((time.time() * 1.6) % 2) - 1)
             red = "#%02x%02x%02x" % (int(255 * pulse), int(70 * pulse), int(80 * pulse))

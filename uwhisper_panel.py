@@ -5,6 +5,7 @@ rounded corners, hover highlights, animated switches) instead of a plain menu.
 Two pages: the main page and the Whisper settings page (gear icon).
 """
 import ctypes
+import ctypes.wintypes
 import math
 import os
 import re
@@ -110,6 +111,46 @@ PRECISION = {"float16": "FP16", "int8_float16": "INT8 + FP16", "int8": "INT8",
              "float32": "FP32", "int8_float32": "INT8"}
 
 
+def primary_monitor():
+    """(dpi, work-area rect in real pixels) of the main screen, read live from Windows."""
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", ctypes.wintypes.RECT),
+                    ("rcWork", ctypes.wintypes.RECT), ("dwFlags", ctypes.c_ulong)]
+    user32.MonitorFromPoint.restype = ctypes.c_void_p
+    user32.MonitorFromPoint.argtypes = [ctypes.wintypes.POINT, ctypes.c_ulong]
+    user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    mon = user32.MonitorFromPoint(ctypes.wintypes.POINT(0, 0), 1)  # MONITOR_DEFAULTTOPRIMARY
+    info = MONITORINFO()
+    info.cbSize = ctypes.sizeof(info)
+    user32.GetMonitorInfoW(mon, ctypes.byref(info))
+    dpi_x, dpi_y = ctypes.c_uint(96), ctypes.c_uint(96)
+    try:
+        ctypes.windll.shcore.GetDpiForMonitor(ctypes.c_void_p(mon), 0, ctypes.byref(dpi_x),
+                                              ctypes.byref(dpi_y))  # MDT_EFFECTIVE_DPI
+    except Exception:
+        pass
+    w = info.rcWork
+    return dpi_x.value or 96, (w.left, w.top, w.right, w.bottom)
+
+
+def sync_scale(root):
+    """The UI scale (1.0 = 100%) for the screen as it is now.
+
+    Tk reads the screen's DPI once, when the app starts. If the app started while the
+    monitor was off or asleep (after an overnight update restart, say), Windows reports a
+    stand-in 96-DPI screen, and Tk keeps that forever: the pill and the panel came out a
+    third of their size and their point-sized text tiny. So ask Windows each time and
+    bring Tk's scaling (which sizes "1i" and point fonts) back in line."""
+    dpi, _ = primary_monitor()
+    want = dpi / 72.0
+    try:
+        if abs(float(root.tk.call("tk", "scaling")) - want) > 0.01:
+            root.tk.call("tk", "scaling", want)
+    except Exception:
+        pass
+    return dpi / 96.0
+
+
 _icon_handles = []  # keep loaded icons alive for the life of the app
 
 
@@ -155,7 +196,7 @@ class Panel:
     def __init__(self, app):
         self.app = app
         self.root = app.root
-        self.S = self.root.winfo_fpixels("1i") / 96.0
+        self.S = sync_scale(self.root)
         self.win = None
         self.view = "main"
         self.capturing = False
@@ -177,7 +218,7 @@ class Panel:
         self.win.focus_force()
 
     def open(self):
-        S = self.S
+        self.S = S = sync_scale(self.root)
         self.W = int(320 * S)
         self.view = "main"
         self.hover = None
