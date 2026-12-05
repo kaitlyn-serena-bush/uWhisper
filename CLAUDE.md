@@ -23,7 +23,7 @@ transcribes it with the app's settings from `~\.uwhisper\config.json` (large-v3-
 RTX 5090), repeated-sentence loops are collapsed, and the app's Clean-up runs if it's on.
 
 - Output default: `C:\Users\kbush\Documents` itself, no subfolder (local Documents, never OneDrive).
-  Pass `-o` / `output` for anywhere else (e.g. `C:\Users\kbush\Documents\Captain's Logs\text\2024\videos`).
+  Pass `-o` / `output` for anywhere else (e.g. `C:\Users\kbush\Documents\Captain's Logs\text\2024`).
 - Names: `YYYY-MM-DDTHHMMSS-NN.txt` when the date is known (from the file name, else the
   file's creation-time metadata in UTC, like renamer.py), otherwise `<source name>.txt`.
   Videos with no sound get `[no audio]`, silence gets `[no speech]`.
@@ -33,3 +33,7 @@ RTX 5090), repeated-sentence loops are collapsed, and the app's Clean-up runs if
   (MCP server, no extra packages), tests in `tests/test_transcribe.py`.
 - The old `My Code\Transcriber` scripts (toAudio.py, toText.py, transcribe_*.py) are retired
   (archived in `My Code\_archive\transcriber`); use this instead.
+
+# Starting the app (2026-11-12)
+
+Smart App Control blocks the installed, unsigned `%LOCALAPPDATA%\Programs\uWhisper\uWhisper.exe`. The Start Menu shortcut, `uWhisper.lnk` here and the HKCU Run entry run `.venv\Scripts\pythonw.exe uWhisper.pyw` instead (signed Python). From a Claude session start it via WMI (Win32_Process Create) so it isn't tied to Claude Desktop, and check `~\.uwhisper\uwhisper.log` for the hotkey and `model ... ready`. Never turn off Smart App Control.
