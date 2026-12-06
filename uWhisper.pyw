@@ -153,8 +153,9 @@ def normalize_hotkey(combo):
     if len(keys) != 1 or keys[0] in ("esc", "escape"):
         return None
     is_fkey = keys[0].startswith("f") and keys[0][1:].isdigit() and 1 <= int(keys[0][1:]) <= 24
-    if not mods and not is_fkey:
-        return None  # a bare letter would hijack normal typing
+    side_button = keys[0] in ("mouse back", "mouse forward")
+    if not mods and not is_fkey and not side_button:
+        return None  # a bare letter (or middle click) would hijack normal use
     order = ["ctrl", "alt", "shift", "windows"]
     combo = "+".join(sorted(mods, key=order.index) + keys)
     from uwhisper_hotkey import parse  # only keep combos Windows can actually register
@@ -162,7 +163,9 @@ def normalize_hotkey(combo):
 
 
 def hotkey_label(combo):
-    names = {"ctrl": "Ctrl", "shift": "Shift", "alt": "Alt", "windows": "Win"}
+    names = {"ctrl": "Ctrl", "shift": "Shift", "alt": "Alt", "windows": "Win",
+             "mouse middle": "Middle click", "mouse back": "Mouse Back",
+             "mouse forward": "Mouse Forward"}
     return [names.get(p, p.upper() if len(p) <= 3 else p.title()) for p in combo.split("+")]
 
 
@@ -178,7 +181,7 @@ from PIL import Image, ImageDraw  # noqa: E402
 import uwhisper_cleanup as polish  # noqa: E402
 import uwhisper_engine  # noqa: E402
 import uwhisper_gpu as gpu  # noqa: E402
-from uwhisper_hotkey import SystemHotkey  # noqa: E402
+from uwhisper_hotkey import SystemHotkey, read_mouse_button  # noqa: E402
 import uwhisper_theme as T  # noqa: E402
 from uwhisper_logo import draw_icon  # noqa: E402
 from uwhisper_panel import Panel, primary_monitor, sync_scale  # noqa: E402
@@ -814,16 +817,39 @@ class App:
         self._refresh_tray()
 
     def capture_hotkey(self, done):
-        """Wait for the next key combo (off the UI thread), then call done(raw combo)."""
+        """Wait for the next key combo or mouse button (middle/back/forward, with any
+        Ctrl/Alt/Shift/Win held) off the UI thread, then call done(raw combo)."""
         self._unbind_hotkey()
+        result = queue.Queue()
+        stop = threading.Event()
+
+        def on_key(e):
+            if e.event_type == keyboard.KEY_UP:
+                with keyboard._pressed_events_lock:
+                    names = [k.name for k in keyboard._pressed_events.values()] + [e.name]
+                result.put(keyboard.get_hotkey_name(names))
+
+        def mouse_worker():
+            try:
+                raw = read_mouse_button(stop)
+            except Exception:
+                log.exception("mouse capture failed")
+                raw = None
+            if raw:
+                result.put(raw)
 
         def worker():
+            hooked = keyboard.hook(on_key)
+            threading.Thread(target=mouse_worker, daemon=True).start()
             try:
-                raw = keyboard.read_hotkey(suppress=False)
+                raw = result.get()
             except Exception:
                 raw = ""
             finally:
+                stop.set()
+                keyboard.unhook(hooked)
                 keyboard.unhook_all()  # only listen to the keyboard while capturing
+            log.info("shortcut capture got %r", raw)
             self.ui.put(lambda: done(raw))
         threading.Thread(target=worker, daemon=True).start()
 

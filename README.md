@@ -20,7 +20,9 @@ Click **More info → Run anyway**.
 3. The text is pasted where your cursor was and copied to the clipboard.
 
 Click the uWhisper icon in the taskbar tray (you may need the **^** arrow) to change the
-shortcut, pick a microphone, or tune the speech model.
+shortcut, pick a microphone, or tune the speech model. The shortcut can be a key combo or a
+mouse button: the side buttons (Back/Forward) on their own, or middle click with Ctrl, Alt,
+Shift or Win.
 
 ## Good to know
 

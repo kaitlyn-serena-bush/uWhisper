@@ -57,7 +57,8 @@ class FakeApp:
 
     @staticmethod
     def hotkey_label(combo):
-        names = {"ctrl": "Ctrl", "shift": "Shift", "alt": "Alt", "windows": "Win"}
+        names = {"ctrl": "Ctrl", "shift": "Shift", "alt": "Alt", "windows": "Win",
+                 "mouse back": "Mouse Back", "mouse forward": "Mouse Forward"}
         return [names.get(p, p.upper() if len(p) <= 3 else p.title()) for p in combo.split("+")]
 
     @staticmethod
@@ -549,6 +550,16 @@ def test_screenshots(panel):
     shot(p, "settings.png")
     click(p, ("model", "row"))
     shot(p, "settings_dropdown.png")
+
+
+def test_mouse_shortcut_capture(panel):
+    """Picking a mouse side button as the shortcut saves it and shows it on the card."""
+    p = panel
+    click(p, "hotkey")
+    p.app._capture_cb("ctrl+mouse forward")
+    pump(p)
+    assert p.app.cfg.hotkey == "ctrl+mouse forward"
+    shot(p, "main_mouse_shortcut.png")
 
 
 # ---------------------------------------------------------------- custom words box

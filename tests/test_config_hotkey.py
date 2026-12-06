@@ -488,3 +488,35 @@ def test_run_cleanup_huge_setting_does_not_kill_worker(sb, tmp_path):
         threading.excepthook = old_hook
     assert os.path.exists(p)
     assert not errors, errors
+
+
+# ------------------------------------------------------------ mouse-button shortcuts
+@pytest.mark.parametrize("raw,expected", [
+    ("mouse back", "mouse back"),                     # side buttons work alone
+    ("mouse forward", "mouse forward"),
+    ("shift+ctrl+mouse back", "ctrl+shift+mouse back"),
+    ("ctrl+mouse middle", "ctrl+mouse middle"),
+    ("mouse middle", None),                           # bare middle click hijacks normal use
+])
+def test_normalize_mouse_hotkey(sb, raw, expected):
+    assert sb.normalize_hotkey(raw) == expected
+
+
+@pytest.mark.parametrize("combo,expected", [
+    ("mouse middle", (0, 0x04)), ("mouse back", (0, 0x05)),
+    ("ctrl+alt+mouse forward", (0x3, 0x06)),
+])
+def test_parse_mouse(combo, expected):
+    assert hk.parse(combo) == expected
+
+
+def test_mouse_hotkey_label(sb):
+    assert sb.hotkey_label("ctrl+mouse back") == ["Ctrl", "Mouse Back"]
+    assert sb.hotkey_label("mouse forward") == ["Mouse Forward"]
+
+
+def test_combo_name_roundtrip(sb):
+    name = hk.combo_name(hk.MODS["ctrl"] | hk.MODS["shift"], 0x06)
+    assert name == "ctrl+shift+mouse forward"
+    assert sb.normalize_hotkey(name) == name
+    assert hk.parse(name) == (0x6, 0x06)
