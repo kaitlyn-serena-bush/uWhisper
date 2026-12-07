@@ -1158,7 +1158,7 @@ class App:
             log.exception("paste failed")
             self._finish("Copied to clipboard - press Ctrl+V", T.WARN_TEXT, 4)
 
-    def _finish(self, msg, color=T.OK_TEXT, seconds=2.2):
+    def _finish(self, msg, color=T.OK_TEXT, seconds=1.0):  # short: routine results only need a glance
         self.state = "idle"
         self.overlay.message(msg, color, seconds)
         self._refresh_tray()
