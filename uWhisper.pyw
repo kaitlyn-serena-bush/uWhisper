@@ -410,6 +410,11 @@ def _fire_hex(c):
 
 class Overlay:
     BARS = 34
+    # Closing, on the taskbar: the words fade out, then the bar draws back to the left edge,
+    # starting gently and picking up speed.
+    INK_OUT = 0.14    # seconds for the contents to fade
+    WIPE_OUT = 0.30   # seconds for the bar to draw back
+    WIPE_CURVE = 1.7  # 1 = steady speed; higher = slower start, faster finish
 
     def __init__(self, root, on_click):
         self.root = root
@@ -437,7 +442,10 @@ class Overlay:
         style = user32.GetWindowLongW(self.hwnd, GWL_EXSTYLE)
         user32.SetWindowLongW(self.hwnd, GWL_EXSTYLE, style | NOACTIVATE | TOOLWINDOW | TOPMOST)
         self.visible = True
-        self.hide()
+        self.closing = None   # when the closing animation began, or None
+        self.ink_out = 0.0    # 0 = contents at full color, 1 = faded into the bar
+        self.wipe = 0         # pixels the bar has drawn back so far
+        self.hide(now=True)
         self.levels = collections.deque([0.0] * self.BARS, maxlen=self.BARS)
         self.mode = None
         self.rec = None
@@ -505,17 +513,53 @@ class Overlay:
         if self._hide_job:
             self.root.after_cancel(self._hide_job)
             self._hide_job = None
+        if self.closing is not None:  # shown again mid-close: back to full size at once
+            self.closing, self.ink_out, self.wipe = None, 0.0, 0
+            user32.SetWindowPos(self.hwnd, wt.HWND(-1), self.X, self.Y, self.W, self.H, 0x0010)
         if not self.visible:
             self._place()
             user32.ShowWindow(self.hwnd, 4)  # SW_SHOWNOACTIVATE
             user32.SetWindowPos(self.hwnd, wt.HWND(-1), 0, 0, 0, 0, 0x0013)  # topmost, no move/size/activate
             self.visible = True
 
-    def hide(self):
+    def hide(self, now=False):
+        if not now and self.visible and self.mode and self.bg_image:
+            if self.closing is None:
+                self.closing = time.time()
+                self._close_step()
+            return
+        self.closing, self.ink_out, self.wipe = None, 0.0, 0
         if self.visible:
             user32.ShowWindow(self.hwnd, 0)
             self.visible = False
         self.mode = None
+
+    def _close_step(self):
+        if self.closing is None:
+            return
+        t = time.time() - self.closing
+        if t >= self.INK_OUT + self.WIPE_OUT:
+            self.hide(now=True)
+            return
+        if t < self.INK_OUT:
+            self.ink_out = t / self.INK_OUT
+        else:
+            self.ink_out = 1.0
+            p = ((t - self.INK_OUT) / self.WIPE_OUT) ** self.WIPE_CURVE
+            self.wipe = min(self.W - 1, round(p * self.W))
+            user32.SetWindowPos(self.hwnd, wt.HWND(-1), self.X, self.Y, self.W - self.wipe, self.H, 0x0010)
+        self._draw()
+        self.cv.update_idletasks()  # paint this frame now, not whenever Tk is next idle
+        self.root.after(8, self._close_step)
+
+    def _ink(self, color):
+        """A contents color, faded toward the bar's own color while the bar is closing."""
+        if not self.ink_out:
+            return color
+        r, g, b = (v / 257 for v in self.root.winfo_rgb(color))
+        r0, g0, b0 = (v / 257 for v in self.root.winfo_rgb(T.BG))
+        k = self.ink_out
+        return "#%02x%02x%02x" % (round(r + (r0 - r) * k), round(g + (g0 - g) * k), round(b + (b0 - b) * k))
 
     def recording(self, recorder):
         self.rec = recorder
@@ -545,7 +589,9 @@ class Overlay:
         r = H / 2
         c = T.BG
         if self.bg_image:
-            self.cv.create_image(0, 0, anchor="nw", image=self.bg_image)
+            # While closing, the picture slides left under the shrinking window, so the faded
+            # end travels toward the screen edge.
+            self.cv.create_image(-self.wipe, 0, anchor="nw", image=self.bg_image)
             return
         if self.on_taskbar:  # no backdrop picture: a plain square bar
             self.cv.create_rectangle(0, 0, W, H, fill=c, outline=c)
@@ -555,14 +601,14 @@ class Overlay:
         self.cv.create_rectangle(r, 0, W - r, H, fill=c, outline=c)
 
     def _tick(self):
-        if self.mode == "rec" and self.rec:
+        if self.mode == "rec" and self.rec and self.closing is None:
             blocks = getattr(self.rec, "blocks", None)
             if blocks is None or blocks != self._seen_blocks:   # new audio since the last frame
                 self._seen_blocks = blocks
                 self.levels.append(self.rec.take_level())
             elif self.levels:                                   # none yet: hold the last bar
                 self.levels.append(self.levels[-1])
-        if self.mode:
+        if self.mode and self.closing is None:
             self._draw()
             if self.visible and self.on_taskbar:
                 # The taskbar comes back to the front when it is clicked; stay on top of it.
@@ -575,15 +621,18 @@ class Overlay:
         if not self.mode:
             return
         self._pill()
+        if self.ink_out >= 1:
+            return
         font = self.font
+        ink = self._ink
         if self.mode == "rec":
             pulse = 0.55 + 0.45 * abs(((time.time() * 1.6) % 2) - 1)
             red = "#%02x%02x%02x" % (int(255 * pulse), int(70 * pulse), int(80 * pulse))
             cx, cy, rr = 24 * S, H / 2, 6 * S
-            cv.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill=red, outline="")
+            cv.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill=ink(red), outline="")
             secs = int(time.time() - self.rec.started)
             cv.create_text(40 * S, H / 2, text=f"{secs // 60}:{secs % 60:02d}",
-                           fill=T.TEXT, font=font, anchor="w")
+                           fill=ink(T.TEXT), font=font, anchor="w")
             # Bars grow up from a baseline. Like the logo, each bar is a gradient from
             # deep orange-red at the bottom to a tip color that gets hotter (yellow) the taller it is.
             x0, x1 = 92 * S, W - (self.fade + 8 * S if self.fade else 22 * S)  # stop before the fade
@@ -609,22 +658,22 @@ class Overlay:
                     y1 = base - k * slice_h
                     y0 = base - body if k == n - 1 else y1 - slice_h
                     cv.create_rectangle(x, y0, x + bw, y1, outline="",
-                                        fill=_fire_hex(_fire_mix(BAR_BOTTOM, tip, (k + 1) / n)))
-                cv.create_oval(x, base - h, x + bw, base - h + bw, outline="", fill=_fire_hex(tip))
+                                        fill=ink(_fire_hex(_fire_mix(BAR_BOTTOM, tip, (k + 1) / n))))
+                cv.create_oval(x, base - h, x + bw, base - h + bw, outline="", fill=ink(_fire_hex(tip)))
         elif self.mode == "busy":
             n = int((time.time() - self.busy_start) * 6) % 3
             for i in range(3):
                 cx = (22 + i * 11) * S
                 col = T.EMBER if i == n else T.RAISED
-                cv.create_oval(cx - 3.5 * S, H / 2 - 3.5 * S, cx + 3.5 * S, H / 2 + 3.5 * S, fill=col, outline="")
-            cv.create_text(62 * S, H / 2, text=self.busy_label, fill=T.TEXT, font=font, anchor="w")
+                cv.create_oval(cx - 3.5 * S, H / 2 - 3.5 * S, cx + 3.5 * S, H / 2 + 3.5 * S, fill=ink(col), outline="")
+            cv.create_text(62 * S, H / 2, text=self.busy_label, fill=ink(T.TEXT), font=font, anchor="w")
         elif self.mode == "msg":
             text, color = self.msg
             room = W - self.fade  # keep the words off the faded end
             wrap = room - 30 * S
             if self.on_taskbar and tkfont.Font(font=font).measure(text) > wrap:
                 font = (font[0], -round(9 * 96 / 72 * S))  # keep long messages to two lines
-            cv.create_text(room / 2, H / 2, text=text, fill=color, font=font, width=wrap)
+            cv.create_text(room / 2, H / 2, text=text, fill=ink(color), font=font, width=wrap)
 
 
 # ---------------------------------------------------------------- app
