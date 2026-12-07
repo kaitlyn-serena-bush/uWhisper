@@ -15,7 +15,7 @@ Click **More info → Run anyway**.
 
 ## How to use
 
-1. Press **Ctrl+Shift+R** to start recording. A small waveform appears in the corner.
+1. Press **Ctrl+Shift+R** to start recording. A small waveform appears on the taskbar, left of the Start button (or in the bottom-right corner if there is no room there).
 2. Press **Ctrl+Shift+R** again (or click the waveform) to stop.
 3. The text is pasted where your cursor was and copied to the clipboard.
 

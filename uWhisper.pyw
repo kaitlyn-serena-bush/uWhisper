@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 import winreg
 
 APP = "uWhisper"
@@ -185,6 +186,7 @@ from uwhisper_hotkey import SystemHotkey, read_mouse_button  # noqa: E402
 import uwhisper_theme as T  # noqa: E402
 from uwhisper_logo import draw_icon  # noqa: E402
 from uwhisper_panel import Panel, primary_monitor, sync_scale  # noqa: E402
+from uwhisper_taskbar import pill_slot  # noqa: E402
 
 
 class TrayIcon(pystray.Icon):
@@ -410,7 +412,9 @@ class Overlay:
         self.root = root
         self.on_click = on_click
         self.scale = sync_scale(root)
-        self._size()
+        self.on_taskbar = False
+        self.font = ("Segoe UI Semibold", -round(11 * 96 / 72 * self.scale))  # 11 pt, in real pixels
+        self.X, self.Y, self.W, self.H = self._spot()
         self.win = tk.Toplevel(root)
         self.win.overrideredirect(True)
         self.win.configure(bg=KEY)
@@ -421,7 +425,7 @@ class Overlay:
                             highlightthickness=0, cursor="hand2")
         self.cv.pack()
         self.cv.bind("<Button-1>", lambda e: self.on_click())
-        self._place()
+        self.win.geometry(f"{self.W}x{self.H}+{self.X}+{self.Y}")
         self.win.update_idletasks()
         self.hwnd = int(self.win.wm_frame(), 16)
         # Never take focus: clicking it must not steal focus from Claude.
@@ -436,31 +440,35 @@ class Overlay:
         self._hide_job = None
         self._tick()
 
-    def _size(self):
+    def _spot(self):
+        """(x, y, width, height) for the pill, measured now. On the taskbar, centered between
+        the left edge of the screen and the Start button and a little shorter than the
+        taskbar, so it covers nothing on the screen. If there is no room there (Start button
+        on the left, auto-hiding taskbar...), the bottom-right corner above the taskbar."""
         S = self.scale
-        self.W, self.H = int(250 * S), int(54 * S)
-        self.font = ("Segoe UI Semibold", -round(11 * 96 / 72 * S))  # 11 pt, in real pixels
+        _, (l, t, r, b) = primary_monitor()
+        slot = pill_slot(S, b)
+        self.on_taskbar = bool(slot)
+        if slot:
+            return slot
+        w, h, m = int(250 * S), int(54 * S), int(16 * S)
+        return r - w - m, b - h - m, w, h
 
     def _place(self):
-        """Bottom-right corner of the main screen's work area, measured now. The screen can
-        change while the app runs (monitor asleep at startup, scaling or resolution changed),
-        so the scale is re-read and the window moved with Windows itself rather than Tk,
-        whose idea of the screen is fixed at startup."""
-        if not hasattr(self, "hwnd"):
-            l, t, r, b = work_area()
-            m = int(16 * self.scale)
-            self.win.geometry(f"{self.W}x{self.H}+{r - self.W - m}+{b - self.H - m}")
-            return
+        """Put the pill in its spot. The screen can change while the app runs (monitor
+        asleep at startup, scaling or resolution changed) and the Start button moves as apps
+        open and close, so everything is re-read each time and the window moved with
+        Windows itself rather than Tk, whose idea of the screen is fixed at startup."""
         scale = sync_scale(self.root)
         if abs(scale - self.scale) > 0.01:
             log.info("screen scale changed %.2f -> %.2f; resizing the overlay", self.scale, scale)
             self.scale = scale
-            self._size()
-            self.cv.config(width=self.W, height=self.H)
-        _, (l, t, r, b) = primary_monitor()
-        m = int(16 * self.scale)
-        user32.SetWindowPos(self.hwnd, wt.HWND(-1), r - self.W - m, b - self.H - m,
-                            self.W, self.H, 0x0010)  # topmost, SWP_NOACTIVATE
+            self.font = ("Segoe UI Semibold", -round(11 * 96 / 72 * scale))
+        x, y, w, h = self._spot()
+        if (w, h) != (self.W, self.H):
+            self.cv.config(width=w, height=h)
+        self.X, self.Y, self.W, self.H = x, y, w, h
+        user32.SetWindowPos(self.hwnd, wt.HWND(-1), x, y, w, h, 0x0010)  # topmost, SWP_NOACTIVATE
 
     def show(self):
         if self._hide_job:
@@ -511,6 +519,9 @@ class Overlay:
             self.levels.append(self.rec.take_level())
         if self.mode:
             self._draw()
+            if self.visible and self.on_taskbar:
+                # The taskbar comes back to the front when it is clicked; stay on top of it.
+                user32.SetWindowPos(self.hwnd, wt.HWND(-1), 0, 0, 0, 0, 0x0013)
         self.root.after(33, self._tick)
 
     def _draw(self):
@@ -532,8 +543,8 @@ class Overlay:
             # deep orange-red at the bottom to a tip color that gets hotter (yellow) the taller it is.
             x0, x1 = 92 * S, W - 22 * S
             step = (x1 - x0) / self.BARS
-            base = H - 12 * S
-            maxh = H - 24 * S
+            base = H * 0.78
+            maxh = H * 0.56
             slice_h = max(1.0, 2 * S)
             bw = step * 0.62
             for i, lv in enumerate(self.levels):
@@ -561,7 +572,10 @@ class Overlay:
             cv.create_text(62 * S, H / 2, text=self.busy_label, fill=T.TEXT, font=font, anchor="w")
         elif self.mode == "msg":
             text, color = self.msg
-            cv.create_text(W / 2, H / 2, text=text, fill=color, font=font, width=W - 30 * S)
+            wrap = W - 30 * S
+            if self.on_taskbar and tkfont.Font(font=font).measure(text) > wrap:
+                font = (font[0], -round(9 * 96 / 72 * S))  # two lines have to fit the taskbar's height
+            cv.create_text(W / 2, H / 2, text=text, fill=color, font=font, width=wrap)
 
 
 # ---------------------------------------------------------------- app
