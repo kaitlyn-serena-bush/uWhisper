@@ -314,6 +314,7 @@ def resolve_mic(name):
 class Recorder:
     def __init__(self):
         self.level = 0.0  # peak since the overlay last read it
+        self.blocks = 0   # pieces of audio received from the mic in this recording
         self.stream = None
         self.path = None
         self.started = 0.0
@@ -325,6 +326,7 @@ class Recorder:
         rate = int(info["default_samplerate"])
         channels = min(2, int(info["max_input_channels"]))
         self._q = queue.Queue()
+        self.level, self.blocks = 0.0, 0
         # Open the mic first: if it fails, nothing is left half-open.
         stream = sd.InputStream(device=idx, samplerate=rate, channels=channels,
                                 dtype="float32", callback=self._callback)
@@ -353,6 +355,7 @@ class Recorder:
 
     def _callback(self, indata, frames, t, status):
         self._q.put(indata.copy())
+        self.blocks += 1
         peak = float(np.abs(indata).max()) if frames else 0.0
         if peak > self.level:
             self.level = peak
@@ -516,7 +519,10 @@ class Overlay:
 
     def recording(self, recorder):
         self.rec = recorder
-        self.levels.extend([0.0] * self.BARS)
+        # Start with no bars at all: a bar is only drawn for audio that really arrived, so
+        # the first moment (before the mic delivers anything) doesn't look like silence.
+        self.levels.clear()
+        self._seen_blocks = 0
         self.mode = "rec"
         self.show()
 
@@ -550,7 +556,12 @@ class Overlay:
 
     def _tick(self):
         if self.mode == "rec" and self.rec:
-            self.levels.append(self.rec.take_level())
+            blocks = getattr(self.rec, "blocks", None)
+            if blocks is None or blocks != self._seen_blocks:   # new audio since the last frame
+                self._seen_blocks = blocks
+                self.levels.append(self.rec.take_level())
+            elif self.levels:                                   # none yet: hold the last bar
+                self.levels.append(self.levels[-1])
         if self.mode:
             self._draw()
             if self.visible and self.on_taskbar:
@@ -565,30 +576,30 @@ class Overlay:
             return
         self._pill()
         font = self.font
-        # On the taskbar the bar is square against the screen edge, so its contents start
-        # close to that edge; the floating pill keeps room for its round end.
-        shift = 11 * S if self.on_taskbar else 0
         if self.mode == "rec":
             pulse = 0.55 + 0.45 * abs(((time.time() * 1.6) % 2) - 1)
             red = "#%02x%02x%02x" % (int(255 * pulse), int(70 * pulse), int(80 * pulse))
-            cx, cy, rr = 24 * S - shift, H / 2, 6 * S
+            cx, cy, rr = 24 * S, H / 2, 6 * S
             cv.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill=red, outline="")
             secs = int(time.time() - self.rec.started)
-            cv.create_text(40 * S - shift, H / 2, text=f"{secs // 60}:{secs % 60:02d}",
+            cv.create_text(40 * S, H / 2, text=f"{secs // 60}:{secs % 60:02d}",
                            fill=T.TEXT, font=font, anchor="w")
             # Bars grow up from a baseline. Like the logo, each bar is a gradient from
             # deep orange-red at the bottom to a tip color that gets hotter (yellow) the taller it is.
-            x0, x1 = 92 * S - shift, W - (self.fade + 8 * S if self.fade else 22 * S)  # stop before the fade
+            x0, x1 = 92 * S, W - (self.fade + 8 * S if self.fade else 22 * S)  # stop before the fade
             step = (x1 - x0) / self.BARS
             base = H * 0.78
             maxh = H * 0.56
             slice_h = max(1.0, 2 * S)
             bw = step * 0.62
-            for i, lv in enumerate(self.levels):
+            first = self.BARS - len(self.levels)  # newest bar on the right; older ones fill in leftward
+            for i, lv in enumerate(self.levels, first):
                 # Soft curve: quiet speech still shows, loud speech approaches the top
                 # without flattening every bar at the ceiling.
                 frac = 1 - math.exp(-3.0 * max(0.0, lv) ** 0.7)
-                h = max(2 * S, frac * maxh)
+                # Never shorter than the bar is wide: the round cap is as tall as the bar is
+                # wide, so a shorter bar's cap would hang below the baseline.
+                h = max(bw, 2 * S, frac * maxh)
                 x = x0 + i * step
                 tip = _fire_mix(BAR_TOP, BAR_HOT, frac ** 1.4)
                 r = bw / 2
@@ -603,10 +614,10 @@ class Overlay:
         elif self.mode == "busy":
             n = int((time.time() - self.busy_start) * 6) % 3
             for i in range(3):
-                cx = (22 + i * 11) * S - shift
+                cx = (22 + i * 11) * S
                 col = T.EMBER if i == n else T.RAISED
                 cv.create_oval(cx - 3.5 * S, H / 2 - 3.5 * S, cx + 3.5 * S, H / 2 + 3.5 * S, fill=col, outline="")
-            cv.create_text(62 * S - shift, H / 2, text=self.busy_label, fill=T.TEXT, font=font, anchor="w")
+            cv.create_text(62 * S, H / 2, text=self.busy_label, fill=T.TEXT, font=font, anchor="w")
         elif self.mode == "msg":
             text, color = self.msg
             room = W - self.fade  # keep the words off the faded end
