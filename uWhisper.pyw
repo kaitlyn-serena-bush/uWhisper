@@ -177,7 +177,7 @@ import pyperclip  # noqa: E402
 import pystray  # noqa: E402
 import sounddevice as sd  # noqa: E402
 import soundfile as sf  # noqa: E402
-from PIL import Image, ImageDraw  # noqa: E402
+from PIL import Image, ImageDraw, ImageGrab, ImageTk  # noqa: E402
 
 import uwhisper_cleanup as polish  # noqa: E402
 import uwhisper_engine  # noqa: E402
@@ -415,6 +415,7 @@ class Overlay:
         self.on_taskbar = False
         self.font = ("Segoe UI Semibold", -round(11 * 96 / 72 * self.scale))  # 11 pt, in real pixels
         self.X, self.Y, self.W, self.H = self._spot()
+        self._backdrop()
         self.win = tk.Toplevel(root)
         self.win.overrideredirect(True)
         self.win.configure(bg=KEY)
@@ -441,10 +442,10 @@ class Overlay:
         self._tick()
 
     def _spot(self):
-        """(x, y, width, height) for the pill, measured now. On the taskbar, centered between
-        the left edge of the screen and the Start button and as tall as the
-        taskbar, so it covers nothing on the screen. If there is no room there (Start button
-        on the left, auto-hiding taskbar...), the bottom-right corner above the taskbar."""
+        """(x, y, width, height) for the recording bar, measured now. On the taskbar, against
+        the left edge of the screen and as tall as the taskbar, so it covers nothing on the
+        screen. If there is no room there (Start button on the left, auto-hiding
+        taskbar...), a floating pill in the bottom-right corner above the taskbar."""
         S = self.scale
         _, (l, t, r, b) = primary_monitor()
         slot = pill_slot(S, b)
@@ -468,7 +469,34 @@ class Overlay:
         if (w, h) != (self.W, self.H):
             self.cv.config(width=w, height=h)
         self.X, self.Y, self.W, self.H = x, y, w, h
+        self._backdrop()
         user32.SetWindowPos(self.hwnd, wt.HWND(-1), x, y, w, h, 0x0010)  # topmost, SWP_NOACTIVATE
+
+    def _backdrop(self):
+        """The bar's background when it sits on the taskbar: square against the screen edge
+        on the left, and on the right it fades into the taskbar instead of ending. The
+        taskbar's own color is read off the screen just past the bar's right end, row by
+        row, so the fade ends in exactly what is next to it."""
+        self.bg_image = None
+        self.fade = 0
+        if not self.on_taskbar:
+            return
+        try:
+            x, y, w, h = self.X, self.Y, self.W, self.H
+            fade = min(w // 3, round(56 * self.scale))
+            edge = np.asarray(ImageGrab.grab(bbox=(x + w, y, x + w + 1, y + h)).convert("RGB"),
+                              dtype=np.float32)                       # (h, 1, 3)
+            bg = np.array(self.root.winfo_rgb(T.BG), dtype=np.float32) / 257.0
+            t = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+            t = (t * t * (3 - 2 * t)).reshape(1, fade, 1)              # ease in and out
+            img = np.empty((h, w, 3), dtype=np.float32)
+            img[:] = bg
+            img[:, w - fade:] = bg * (1 - t) + edge * t
+            self.bg_image = ImageTk.PhotoImage(Image.fromarray(img.round().astype(np.uint8)),
+                                               master=self.root)
+            self.fade = fade
+        except Exception:
+            log.exception("could not draw the taskbar backdrop; using the plain pill")
 
     def show(self):
         if self._hide_job:
@@ -510,6 +538,12 @@ class Overlay:
         S, W, H = self.scale, self.W, self.H
         r = H / 2
         c = T.BG
+        if self.bg_image:
+            self.cv.create_image(0, 0, anchor="nw", image=self.bg_image)
+            return
+        if self.on_taskbar:  # no backdrop picture: a plain square bar
+            self.cv.create_rectangle(0, 0, W, H, fill=c, outline=c)
+            return
         self.cv.create_oval(0, 0, H, H, fill=c, outline=c)
         self.cv.create_oval(W - H, 0, W, H, fill=c, outline=c)
         self.cv.create_rectangle(r, 0, W - r, H, fill=c, outline=c)
@@ -541,7 +575,7 @@ class Overlay:
                            fill=T.TEXT, font=font, anchor="w")
             # Bars grow up from a baseline. Like the logo, each bar is a gradient from
             # deep orange-red at the bottom to a tip color that gets hotter (yellow) the taller it is.
-            x0, x1 = 92 * S, W - 22 * S
+            x0, x1 = 92 * S, W - max(22 * S, self.fade * 0.75)
             step = (x1 - x0) / self.BARS
             base = H * 0.78
             maxh = H * 0.56
@@ -572,10 +606,11 @@ class Overlay:
             cv.create_text(62 * S, H / 2, text=self.busy_label, fill=T.TEXT, font=font, anchor="w")
         elif self.mode == "msg":
             text, color = self.msg
-            wrap = W - 30 * S
+            room = W - self.fade * 0.75  # keep the words off the faded end
+            wrap = room - 30 * S
             if self.on_taskbar and tkfont.Font(font=font).measure(text) > wrap:
-                font = (font[0], -round(9 * 96 / 72 * S))  # two lines have to fit the taskbar's height
-            cv.create_text(W / 2, H / 2, text=text, fill=color, font=font, width=wrap)
+                font = (font[0], -round(9 * 96 / 72 * S))  # keep long messages to two lines
+            cv.create_text(room / 2, H / 2, text=text, fill=color, font=font, width=wrap)
 
 
 # ---------------------------------------------------------------- app

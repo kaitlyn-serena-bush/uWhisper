@@ -134,16 +134,16 @@ def start_button_rect(taskbar_hwnd):
         return None
 
 
-def pill_slot(scale, work_bottom, want_w=250, min_w=180, gap=0, side=8):
-    """(x, y, width, height) in real pixels for a pill on the taskbar, centered between the
-    left edge of the screen and the Start button, as tall as the taskbar.
+def pill_slot(scale, work_bottom, want_w=270, min_w=180, gap=0, side=8):
+    """(x, y, width, height) in real pixels for the recording bar on the taskbar: against
+    the left edge of the screen, as tall as the taskbar, stopping short of the Start button.
 
     None when there is no such place: no taskbar at the bottom of the main screen, an
     auto-hiding one, a left-aligned Start button, or too little room before it.
     `scale` is the screen scale (1.0 = 100%); `work_bottom` is the bottom of the main
     screen's work area, which is the taskbar's top edge when the taskbar is always shown.
     The sizes are in 100%-scale pixels: the widest and narrowest the pill may be, the
-    space above and below it, and the space to keep on each side."""
+    space above and below it, and the space to keep before the Start button."""
     bar = taskbar_rect()
     if not bar:
         return None
@@ -153,16 +153,12 @@ def pill_slot(scale, work_bottom, want_w=250, min_w=180, gap=0, side=8):
     start = start_button_rect(hwnd)
     if not start:
         return None
-    room = start[0] - l - 2 * round(side * scale)
+    room = start[0] - l - round(side * scale)
     if room < round(min_w * scale):
         return None
     w = min(round(want_w * scale), room)
     h = (b - t) - 2 * round(gap * scale)
-    # Center against the Start logo you can see (24 px at 100%), not the wider button around
-    # it, so the space on both sides of the pill looks the same.
-    logo_left = start[0] + max(0, (start[2] - start[0]) - round(24 * scale)) // 2
-    x = l + (logo_left - l - w) // 2
-    x = min(x, start[0] - round(side * scale) - w)  # but never onto the button itself
+    x = l
     y = t + (b - t - h) // 2
     return x, y, w, h
 
