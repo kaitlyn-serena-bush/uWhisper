@@ -410,11 +410,14 @@ def _fire_hex(c):
 
 class Overlay:
     BARS = 34
-    # Closing, on the taskbar: the words fade out, then the bar draws back to the left edge,
-    # starting gently and picking up speed.
-    INK_OUT = 0.14    # seconds for the contents to fade
-    WIPE_OUT = 0.30   # seconds for the bar to draw back
-    WIPE_CURVE = 1.7  # 1 = steady speed; higher = slower start, faster finish
+    # Closing, on the taskbar, in three steps: the words fade out; the soft end of the bar
+    # widens into the solid part; then that soft end slides to the left screen edge, starting
+    # gently and picking up speed.
+    INK_OUT = 0.14     # seconds for the contents to fade
+    WIDEN_OUT = 0.22   # seconds for the soft end to widen
+    WIDEN_BY = 3       # how many times wider it gets
+    SLIDE_OUT = 0.42   # seconds for it to slide off
+    SLIDE_CURVE = 1.7  # 1 = steady speed; higher = slower start, faster finish
 
     def __init__(self, root, on_click):
         self.root = root
@@ -444,7 +447,7 @@ class Overlay:
         self.visible = True
         self.closing = None   # when the closing animation began, or None
         self.ink_out = 0.0    # 0 = contents at full color, 1 = faded into the bar
-        self.wipe = 0         # pixels the bar has drawn back so far
+        self.frame_image = None  # the backdrop as drawn for the current closing frame
         self.hide(now=True)
         self.levels = collections.deque([0.0] * self.BARS, maxlen=self.BARS)
         self.mode = None
@@ -494,28 +497,33 @@ class Overlay:
             return
         try:
             x, y, w, h = self.X, self.Y, self.W, self.H
-            fade = min(w // 3, round(29 * self.scale))  # short: the bar stays solid nearly to its end
-            edge = np.asarray(ImageGrab.grab(bbox=(x + w, y, x + w + 1, y + h)).convert("RGB"),
-                              dtype=np.float32)                       # (h, 1, 3)
-            bg = np.array(self.root.winfo_rgb(T.BG), dtype=np.float32) / 257.0
-            t = np.linspace(0.0, 1.0, fade, dtype=np.float32)
-            t = (t * t * (3 - 2 * t)).reshape(1, fade, 1)              # ease in and out
-            img = np.empty((h, w, 3), dtype=np.float32)
-            img[:] = bg
-            img[:, w - fade:] = bg * (1 - t) + edge * t
-            self.bg_image = ImageTk.PhotoImage(Image.fromarray(img.round().astype(np.uint8)),
-                                               master=self.root)
-            self.fade = fade
+            strip = np.asarray(ImageGrab.grab(bbox=(x + w, y, x + w + 24, y + h)).convert("RGB"),
+                               dtype=np.float32)
+            # One color per row, averaged along the strip so the taskbar's fine grain doesn't
+            # turn into streaks when it is stretched across the fade.
+            self._edge = strip.mean(axis=1, keepdims=True)                 # (h, 1, 3)
+            self._solid = np.array(self.root.winfo_rgb(T.BG), dtype=np.float32) / 257.0
+            self._xs = np.arange(w, dtype=np.float32).reshape(1, w, 1)
+            self.fade = min(w // 3, round(29 * self.scale))  # short: the bar stays solid nearly to its end
+            self.bg_image = self._backdrop_frame(w - self.fade, w)
         except Exception:
+            self.fade = 0
             log.exception("could not draw the taskbar backdrop; using the plain pill")
+
+    def _backdrop_frame(self, a, b):
+        """The backdrop with its soft end running from x = a (still the bar's color) to
+        x = b (the taskbar's color); right of b it is all taskbar color."""
+        t = np.clip((self._xs - a) / max(1.0, b - a), 0.0, 1.0)
+        t = t * t * (3 - 2 * t)                                          # ease in and out
+        img = self._solid + (self._edge - self._solid) * t
+        return ImageTk.PhotoImage(Image.fromarray(img.round().astype(np.uint8)), master=self.root)
 
     def show(self):
         if self._hide_job:
             self.root.after_cancel(self._hide_job)
             self._hide_job = None
-        if self.closing is not None:  # shown again mid-close: back to full size at once
-            self.closing, self.ink_out, self.wipe = None, 0.0, 0
-            user32.SetWindowPos(self.hwnd, wt.HWND(-1), self.X, self.Y, self.W, self.H, 0x0010)
+        if self.closing is not None:  # shown again mid-close: back to the full bar at once
+            self.closing, self.ink_out, self.frame_image = None, 0.0, None
         if not self.visible:
             self._place()
             user32.ShowWindow(self.hwnd, 4)  # SW_SHOWNOACTIVATE
@@ -528,7 +536,7 @@ class Overlay:
                 self.closing = time.time()
                 self._close_step()
             return
-        self.closing, self.ink_out, self.wipe = None, 0.0, 0
+        self.closing, self.ink_out, self.frame_image = None, 0.0, None
         if self.visible:
             user32.ShowWindow(self.hwnd, 0)
             self.visible = False
@@ -538,19 +546,27 @@ class Overlay:
         if self.closing is None:
             return
         t = time.time() - self.closing
-        if t >= self.INK_OUT + self.WIPE_OUT:
-            self.hide(now=True)
-            return
+        W, F = self.W, self.fade
+        wide = F * self.WIDEN_BY
         if t < self.INK_OUT:
             self.ink_out = t / self.INK_OUT
-        else:
+        elif t < self.INK_OUT + self.WIDEN_OUT:
+            # The soft end keeps its right edge and grows leftward into the solid part.
             self.ink_out = 1.0
-            p = ((t - self.INK_OUT) / self.WIPE_OUT) ** self.WIPE_CURVE
-            self.wipe = min(self.W - 1, round(p * self.W))
-            user32.SetWindowPos(self.hwnd, wt.HWND(-1), self.X, self.Y, self.W - self.wipe, self.H, 0x0010)
+            p = (t - self.INK_OUT) / self.WIDEN_OUT
+            p = p * p * (3 - 2 * p)
+            self.frame_image = self._backdrop_frame(W - F - (wide - F) * p, W)
+        elif t < self.INK_OUT + self.WIDEN_OUT + self.SLIDE_OUT:
+            # Then the whole soft end travels left until nothing of the bar is left.
+            p = ((t - self.INK_OUT - self.WIDEN_OUT) / self.SLIDE_OUT) ** self.SLIDE_CURVE
+            b = W - (W + wide) * p
+            self.frame_image = self._backdrop_frame(b - wide, b)
+        else:
+            self.hide(now=True)
+            return
         self._draw()
         self.cv.update_idletasks()  # paint this frame now, not whenever Tk is next idle
-        self.root.after(8, self._close_step)
+        self.root.after(3, self._close_step)
 
     def _ink(self, color):
         """A contents color, faded toward the bar's own color while the bar is closing."""
@@ -589,9 +605,7 @@ class Overlay:
         r = H / 2
         c = T.BG
         if self.bg_image:
-            # While closing, the picture slides left under the shrinking window, so the faded
-            # end travels toward the screen edge.
-            self.cv.create_image(-self.wipe, 0, anchor="nw", image=self.bg_image)
+            self.cv.create_image(0, 0, anchor="nw", image=self.frame_image or self.bg_image)
             return
         if self.on_taskbar:  # no backdrop picture: a plain square bar
             self.cv.create_rectangle(0, 0, W, H, fill=c, outline=c)
