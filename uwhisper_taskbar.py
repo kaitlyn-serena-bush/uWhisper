@@ -134,7 +134,7 @@ def start_button_rect(taskbar_hwnd):
         return None
 
 
-def pill_slot(scale, work_bottom, want_w=320, min_w=180, gap=0, side=8):
+def pill_slot(scale, work_bottom, want_w=314, min_w=180, gap=0, side=8):
     """(x, y, width, height) in real pixels for the recording bar on the taskbar: against
     the left edge of the screen, as tall as the taskbar, stopping short of the Start button.
 

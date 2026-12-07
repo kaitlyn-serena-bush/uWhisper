@@ -483,7 +483,7 @@ class Overlay:
             return
         try:
             x, y, w, h = self.X, self.Y, self.W, self.H
-            fade = min(w // 3, round(56 * self.scale))
+            fade = min(w // 3, round(29 * self.scale))  # short: the bar stays solid nearly to its end
             edge = np.asarray(ImageGrab.grab(bbox=(x + w, y, x + w + 1, y + h)).convert("RGB"),
                               dtype=np.float32)                       # (h, 1, 3)
             bg = np.array(self.root.winfo_rgb(T.BG), dtype=np.float32) / 257.0
@@ -565,17 +565,20 @@ class Overlay:
             return
         self._pill()
         font = self.font
+        # On the taskbar the bar is square against the screen edge, so its contents start
+        # close to that edge; the floating pill keeps room for its round end.
+        shift = 11 * S if self.on_taskbar else 0
         if self.mode == "rec":
             pulse = 0.55 + 0.45 * abs(((time.time() * 1.6) % 2) - 1)
             red = "#%02x%02x%02x" % (int(255 * pulse), int(70 * pulse), int(80 * pulse))
-            cx, cy, rr = 24 * S, H / 2, 6 * S
+            cx, cy, rr = 24 * S - shift, H / 2, 6 * S
             cv.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill=red, outline="")
             secs = int(time.time() - self.rec.started)
-            cv.create_text(40 * S, H / 2, text=f"{secs // 60}:{secs % 60:02d}",
+            cv.create_text(40 * S - shift, H / 2, text=f"{secs // 60}:{secs % 60:02d}",
                            fill=T.TEXT, font=font, anchor="w")
             # Bars grow up from a baseline. Like the logo, each bar is a gradient from
             # deep orange-red at the bottom to a tip color that gets hotter (yellow) the taller it is.
-            x0, x1 = 92 * S, W - max(22 * S, self.fade * 0.75)
+            x0, x1 = 92 * S - shift, W - (self.fade + 8 * S if self.fade else 22 * S)  # stop before the fade
             step = (x1 - x0) / self.BARS
             base = H * 0.78
             maxh = H * 0.56
@@ -600,13 +603,13 @@ class Overlay:
         elif self.mode == "busy":
             n = int((time.time() - self.busy_start) * 6) % 3
             for i in range(3):
-                cx = (22 + i * 11) * S
+                cx = (22 + i * 11) * S - shift
                 col = T.EMBER if i == n else T.RAISED
                 cv.create_oval(cx - 3.5 * S, H / 2 - 3.5 * S, cx + 3.5 * S, H / 2 + 3.5 * S, fill=col, outline="")
-            cv.create_text(62 * S, H / 2, text=self.busy_label, fill=T.TEXT, font=font, anchor="w")
+            cv.create_text(62 * S - shift, H / 2, text=self.busy_label, fill=T.TEXT, font=font, anchor="w")
         elif self.mode == "msg":
             text, color = self.msg
-            room = W - self.fade * 0.75  # keep the words off the faded end
+            room = W - self.fade  # keep the words off the faded end
             wrap = room - 30 * S
             if self.on_taskbar and tkfont.Font(font=font).measure(text) > wrap:
                 font = (font[0], -round(9 * 96 / 72 * S))  # keep long messages to two lines
