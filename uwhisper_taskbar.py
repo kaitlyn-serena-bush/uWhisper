@@ -158,7 +158,11 @@ def pill_slot(scale, work_bottom, want_w=250, min_w=180, gap=4, side=8):
         return None
     w = min(round(want_w * scale), room)
     h = (b - t) - 2 * round(gap * scale)
-    x = l + (start[0] - l - w) // 2
+    # Center against the Start logo you can see (24 px at 100%), not the wider button around
+    # it, so the space on both sides of the pill looks the same.
+    logo_left = start[0] + max(0, (start[2] - start[0]) - round(24 * scale)) // 2
+    x = l + (logo_left - l - w) // 2
+    x = min(x, start[0] - round(side * scale) - w)  # but never onto the button itself
     y = t + (b - t - h) // 2
     return x, y, w, h
 
