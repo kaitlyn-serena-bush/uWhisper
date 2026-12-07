@@ -37,12 +37,29 @@ WM_MBUTTONDOWN, WM_MBUTTONUP = 0x0207, 0x0208
 WM_XBUTTONDOWN, WM_XBUTTONUP = 0x020B, 0x020C
 LRESULT = ctypes.c_ssize_t
 HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wt.WPARAM, wt.LPARAM)
-user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wt.HINSTANCE, wt.DWORD]
-user32.SetWindowsHookExW.restype = wt.HHOOK
-user32.CallNextHookEx.argtypes = [wt.HHOOK, ctypes.c_int, wt.WPARAM, wt.LPARAM]
-user32.CallNextHookEx.restype = LRESULT
-user32.UnhookWindowsHookEx.argtypes = [wt.HHOOK]
-kernel32.GetModuleHandleW.restype = wt.HMODULE
+# Our own copies of user32/kernel32: ctypes.windll shares one function object per
+# name across the whole process, and the `keyboard` package sets its own argtypes on
+# SetWindowsHookExW/CallNextHookEx/GetModuleHandleW. Sharing them breaks one hook or
+# the other depending on import order.
+_u32 = ctypes.WinDLL("user32")
+_k32 = ctypes.WinDLL("kernel32")
+_u32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wt.HINSTANCE, wt.DWORD]
+_u32.SetWindowsHookExW.restype = wt.HHOOK
+_u32.CallNextHookEx.argtypes = [wt.HHOOK, ctypes.c_int, wt.WPARAM, wt.LPARAM]
+_u32.CallNextHookEx.restype = LRESULT
+_u32.UnhookWindowsHookEx.argtypes = [wt.HHOOK]
+_u32.UnhookWindowsHookEx.restype = wt.BOOL
+_u32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+_u32.GetAsyncKeyState.restype = ctypes.c_short
+_u32.PeekMessageW.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT]
+_u32.PeekMessageW.restype = wt.BOOL
+_u32.TranslateMessage.argtypes = [ctypes.POINTER(wt.MSG)]
+_u32.DispatchMessageW.argtypes = [ctypes.POINTER(wt.MSG)]
+_u32.DispatchMessageW.restype = LRESULT
+_u32.MsgWaitForMultipleObjects.argtypes = [wt.DWORD, ctypes.c_void_p, wt.BOOL, wt.DWORD, wt.DWORD]
+_u32.MsgWaitForMultipleObjects.restype = wt.DWORD
+_k32.GetModuleHandleW.argtypes = [wt.LPCWSTR]
+_k32.GetModuleHandleW.restype = wt.HMODULE
 
 
 class MSLLHOOKSTRUCT(ctypes.Structure):
@@ -52,7 +69,7 @@ class MSLLHOOKSTRUCT(ctypes.Structure):
 
 def held_modifiers():
     """MODS flags for the Ctrl/Alt/Shift/Win keys held right now."""
-    down = lambda *vks: any(user32.GetAsyncKeyState(v) & 0x8000 for v in vks)
+    down = lambda *vks: any(_u32.GetAsyncKeyState(v) & 0x8000 for v in vks)
     return ((MODS["ctrl"] if down(0x11) else 0) | (MODS["alt"] if down(0x12) else 0)
             | (MODS["shift"] if down(0x10) else 0) | (MODS["windows"] if down(0x5B, 0x5C) else 0))
 
@@ -82,8 +99,8 @@ class MouseHook:
     def __init__(self, on_button):
         self.on_button = on_button
         self._proc = HOOKPROC(self._hook)  # keep a reference or ctypes frees it
-        self.handle = user32.SetWindowsHookExW(WH_MOUSE_LL, self._proc,
-                                               kernel32.GetModuleHandleW(None), 0)
+        self.handle = _u32.SetWindowsHookExW(WH_MOUSE_LL, self._proc,
+                                               _k32.GetModuleHandleW(None), 0)
 
     def _hook(self, code, wparam, lparam):
         if code == 0:
@@ -93,11 +110,11 @@ class MouseHook:
                     return 1
             except Exception:
                 pass
-        return user32.CallNextHookEx(None, code, wparam, lparam)
+        return _u32.CallNextHookEx(None, code, wparam, lparam)
 
     def remove(self):
         if self.handle:
-            user32.UnhookWindowsHookEx(self.handle)
+            _u32.UnhookWindowsHookEx(self.handle)
             self.handle = None
 
 
@@ -117,10 +134,10 @@ def read_mouse_button(stop, timeout=None):
     end = time.time() + timeout if timeout else None
     try:
         while not got and not stop.is_set() and (end is None or time.time() < end):
-            while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):  # PM_REMOVE
-                user32.TranslateMessage(ctypes.byref(msg))
-                user32.DispatchMessageW(ctypes.byref(msg))
-            user32.MsgWaitForMultipleObjects(0, None, False, 50, 0x04FF)  # QS_ALLINPUT
+            while _u32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):  # PM_REMOVE
+                _u32.TranslateMessage(ctypes.byref(msg))
+                _u32.DispatchMessageW(ctypes.byref(msg))
+            _u32.MsgWaitForMultipleObjects(0, None, False, 50, 0x04FF)  # QS_ALLINPUT
     finally:
         hook.remove()
     return got[0] if got else None

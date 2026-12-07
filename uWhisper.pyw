@@ -822,6 +822,7 @@ class App:
         self._unbind_hotkey()
         result = queue.Queue()
         stop = threading.Event()
+        self._capture_cancel = lambda: result.put(None)  # window closed mid-capture
 
         def on_key(e):
             if e.event_type == keyboard.KEY_UP:
@@ -850,10 +851,14 @@ class App:
                 keyboard.unhook(hooked)
                 keyboard.unhook_all()  # only listen to the keyboard while capturing
             log.info("shortcut capture got %r", raw)
-            self.ui.put(lambda: done(raw))
+            if raw is not None:
+                self.ui.put(lambda: done(raw))
         threading.Thread(target=worker, daemon=True).start()
 
     def finish_capture(self):
+        cancel, self._capture_cancel = getattr(self, "_capture_cancel", None), None
+        if cancel:
+            cancel()  # stop listening to the keyboard and mouse
         self._bind_hotkey()
 
     default_hotkey = HOTKEY
