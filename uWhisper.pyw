@@ -442,7 +442,7 @@ class Overlay:
 
     def _spot(self):
         """(x, y, width, height) for the pill, measured now. On the taskbar, centered between
-        the left edge of the screen and the Start button and a little shorter than the
+        the left edge of the screen and the Start button and as tall as the
         taskbar, so it covers nothing on the screen. If there is no room there (Start button
         on the left, auto-hiding taskbar...), the bottom-right corner above the taskbar."""
         S = self.scale

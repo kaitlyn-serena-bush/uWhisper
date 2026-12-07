@@ -134,9 +134,9 @@ def start_button_rect(taskbar_hwnd):
         return None
 
 
-def pill_slot(scale, work_bottom, want_w=250, min_w=180, gap=4, side=8):
+def pill_slot(scale, work_bottom, want_w=250, min_w=180, gap=0, side=8):
     """(x, y, width, height) in real pixels for a pill on the taskbar, centered between the
-    left edge of the screen and the Start button, a little shorter than the taskbar.
+    left edge of the screen and the Start button, as tall as the taskbar.
 
     None when there is no such place: no taskbar at the bottom of the main screen, an
     auto-hiding one, a left-aligned Start button, or too little room before it.
