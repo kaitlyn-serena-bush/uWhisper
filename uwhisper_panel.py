@@ -503,6 +503,13 @@ class Panel:
         self.scroll = self.scroll_target = 0.0
         self.refresh()
 
+    def devices_changed(self):
+        """Windows reported a new, removed or newly default microphone while this is open."""
+        scroll = self.scroll_target
+        self._refresh_list()
+        self.scroll = self.scroll_target = min(scroll, self.max_scroll)
+        self.refresh()
+
     def _toggle_autostart(self):
         self.app.set_autostart(not self.app.autostart_enabled())
         self._draw()

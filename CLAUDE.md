@@ -37,3 +37,9 @@ RTX 5090), repeated-sentence loops are collapsed, and the app's Clean-up runs if
 # Starting the app (2026-11-12)
 
 Smart App Control blocks the installed, unsigned `%LOCALAPPDATA%\Programs\uWhisper\uWhisper.exe`. The Start Menu shortcut, `uWhisper.lnk` here and the HKCU Run entry run `.venv\Scripts\pythonw.exe uWhisper.pyw` instead (signed Python). From a Claude session start it via WMI (Win32_Process Create) so it isn't tied to Claude Desktop, and check `~\.uwhisper\uwhisper.log` for the hotkey and `model ... ready`. Never turn off Smart App Control.
+
+The real "Start with Windows" entry still pointed at the installed exe (an October build) until 2026-12-14: a Claude session reads and writes its own private copy of HKCU and the Start Menu, so the 2026-11-12 change never reached Windows. To set or check it for real, run `set_autostart.ps1` in the Terminal panel (`run_in_terminal`), not through the PowerShell tool.
+
+# Microphones (2026-12-14)
+
+sounddevice reads the device list once. `App._device_tick` asks Windows every 2 seconds (`uwhisper_devices.signature()`, about 2 ms) and restarts PortAudio only when a mic was added, removed or made the Windows default, never while recording. It logs `microphones changed; Windows default is now ...`.

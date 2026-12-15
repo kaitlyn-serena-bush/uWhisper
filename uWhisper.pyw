@@ -180,6 +180,7 @@ import soundfile as sf  # noqa: E402
 from PIL import Image, ImageDraw, ImageGrab, ImageTk  # noqa: E402
 
 import uwhisper_cleanup as polish  # noqa: E402
+import uwhisper_devices as devices  # noqa: E402
 import uwhisper_engine  # noqa: E402
 import uwhisper_gpu as gpu  # noqa: E402
 from uwhisper_hotkey import SystemHotkey, read_mouse_button  # noqa: E402
@@ -727,6 +728,8 @@ class App:
         self._cleanup_lock = threading.Lock()
         self._cleanup_job = None
         self.root.after(3000, self._cleanup_tick)
+        self._device_sig = devices.signature()
+        self.root.after(self.DEVICE_CHECK_MS, self._device_tick)
         self.refresh_polish_status()
         log.info("started; output -> %s", OUT_DIR)
 
@@ -1030,6 +1033,28 @@ class App:
         sd._terminate()
         sd._initialize()
         self.mics = list_mics()
+
+    # -- notice microphones plugged in, removed, or a new Windows default
+    DEVICE_CHECK_MS = 2000
+
+    def _device_tick(self):
+        try:
+            sig = devices.signature()
+            # While recording, leave the open mic alone and look again afterwards.
+            if sig is not None and sig != self._device_sig and self.state == "idle":
+                self._device_sig = sig
+                if self.panel.win:
+                    self.panel.devices_changed()
+                else:
+                    self.refresh_mics()
+                try:
+                    name = resolve_mic(None)[1]["name"]
+                except Exception:
+                    name = None
+                log.info("microphones changed; Windows default is now %r", name)
+        except Exception:
+            log.exception("microphone check failed")
+        self.root.after(self.DEVICE_CHECK_MS, self._device_tick)
 
     # -- main-thread queue
     def _pump(self):
