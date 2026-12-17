@@ -668,3 +668,65 @@ def test_repeats_said_on_purpose_are_kept():
 def test_custom_words_in_defaults():
     assert DEFAULTS["custom_words"] == ""
     assert "custom_words" not in RELOAD_KEYS  # no model reload just for a word list
+
+
+# ---------------------------------------------------------------- GPU lost (driver reset)
+@pytest.fixture
+def lost_gpu_engine(tmp_path, monkeypatch):
+    """An engine whose CUDA connection is dead, and a stand-in helper process."""
+    e, path = _fake_engine(tmp_path)
+    e.device = "cuda"
+    asked = []
+
+    def dead(*_a, **_k):
+        raise RuntimeError("CUDA failed with error unknown error")
+
+    def ask(request):
+        asked.append(request)
+        return {"result": "from the helper", "error": None, "gpu_lost": False, "logs": [],
+                "device": "cpu", "compute_type": "int8", "model_name": "m"}
+
+    monkeypatch.setattr(e, "_run", dead)
+    monkeypatch.setattr(eng, "_gpu_lost", False)
+    monkeypatch.setattr(eng, "_dead_models", [])
+    monkeypatch.setattr(eng._worker, "ask", ask)
+    return e, path, asked
+
+
+def test_lost_gpu_moves_to_the_helper_and_stays_there(lost_gpu_engine):
+    e, path, asked = lost_gpu_engine
+    assert e.transcribe(path) == "from the helper"
+    # Even when the helper ended up on the CPU, the dead local model is never used again.
+    assert e.transcribe(path) == "from the helper"
+    assert len(asked) == 2 and eng._dead_models
+
+
+@pytest.mark.parametrize("device,message", [
+    ("cuda", "CUDA failed with error out of memory"), ("cuda", "bad audio"),
+    ("cpu", "CUDA failed with error unknown error")])
+def test_other_errors_do_not_start_the_helper(lost_gpu_engine, monkeypatch, device, message):
+    e, path, asked = lost_gpu_engine
+    e.device = device
+
+    def fail(*_a, **_k):
+        raise RuntimeError(message)
+    monkeypatch.setattr(e, "_run", fail)
+    with pytest.raises(RuntimeError, match=message):
+        e.transcribe(path)
+    assert not asked
+
+
+def test_real_helper_process_answers_and_is_replaced_when_it_dies(tmp_path):
+    w = eng.Worker()
+    path = str(tmp_path / "missing.wav")
+    request = {"settings": dict(eng.DEFAULTS, device="cpu", model="tiny.en"),
+               "path": path, "words": False, "timestamps": False}
+    try:
+        assert w.ask(request)["error"]   # a missing file is reported, not a crash
+        first = w.proc
+        first.kill()
+        first.wait()
+        assert w.ask(request)["error"]
+        assert w.proc is not first
+    finally:
+        w.stop()

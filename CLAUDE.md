@@ -43,3 +43,7 @@ The real "Start with Windows" entry still pointed at the installed exe (an Octob
 # Microphones (2026-12-14)
 
 sounddevice reads the device list once. `App._device_tick` asks Windows every 2 seconds (`uwhisper_devices.signature()`, about 2 ms) and restarts PortAudio only when a mic was added, removed or made the Windows default, never while recording. It logs `microphones changed; Windows default is now ...`.
+
+# When the graphics driver resets (2026-12-16)
+
+An NVIDIA driver crash/reset (System event log, `nvlddmkm` id 153 "Reset TDR") leaves every running process with a dead CUDA connection: each transcription then fails with `CUDA failed with error ...` until the process restarts. `Engine.transcribe` notices this, logs `lost the GPU`, and sends that recording and all later ones to a helper process (`uwhisper_engine.py --worker`, class `Worker`). Don't reload the model on CUDA in the same process; it can hang or crash. The packaged exe has no helper and asks for a restart instead.
