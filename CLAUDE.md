@@ -44,6 +44,14 @@ The real "Start with Windows" entry still pointed at the installed exe (an Octob
 
 sounddevice reads the device list once. `App._device_tick` asks Windows every 2 seconds (`uwhisper_devices.signature()`, about 2 ms) and restarts PortAudio only when a mic was added, removed or made the Windows default, never while recording. It logs `microphones changed; Windows default is now ...`.
 
+# Microphone clean-up hurts Whisper (2026-12-18)
+
+Windows "Audio enhancements: Voice Clarity" (with Voice Focus) was on for the Logi C920e mic from 2026-12-14. It mutes the signal to exact digital zero between and around words (13-42% of a recording), which clipped word edges and blanked two quiet recordings. Turned Off on 2026-12-18; keep it off for every mic uWhisper uses. Check: a recording's share of samples with |x| < 1e-6 should be well under 1%.
+
+Adding our own clean-up before Whisper was tested the same day on 16 real recordings, both large-v3-turbo and large-v3: ffmpeg noise reduction (afftdn), voice EQ/compression, loudness normalising, speechnorm and noisereduce each fixed some words and broke about as many (net gain within noise), and RNNoise deleted 50-80% of the speech on webcam audio. Don't add a denoiser in front of Whisper without a hand-checked reference transcript proving it helps.
+
+Turning enhancements off changed the C920e's shared-mode rate from 48000 to 16000 Hz; uWhisper caches `default_samplerate`, so it had to be restarted to record again.
+
 # When the graphics driver resets (2026-12-16)
 
 An NVIDIA driver crash/reset (System event log, `nvlddmkm` id 153 "Reset TDR") leaves every running process with a dead CUDA connection: each transcription then fails with `CUDA failed with error ...` until the process restarts. `Engine.transcribe` notices this, logs `lost the GPU`, and sends that recording and all later ones to a helper process (`uwhisper_engine.py --worker`, class `Worker`). Don't reload the model on CUDA in the same process; it can hang or crash. The packaged exe has no helper and asks for a restart instead.
